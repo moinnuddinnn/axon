@@ -6,7 +6,11 @@ import statistics
 from collections import defaultdict
 from dataclasses import dataclass
 
-from ann import ANN
+from ann import ANN, load as _native_load
+import json
+from pathlib import Path
+import tempfile
+import zipfile
 
 
 def _number(value):
@@ -155,6 +159,7 @@ class _Estimator:
                   task=task, seed=self.seed)
         loss = net.train(X, y, **training)
         self._net, self._columns, self._data = net, columns, data
+        self._missing = data.missing
         self.classes_, self.loss_, self.splits_ = classes, loss, parts
         return self
 
@@ -164,10 +169,41 @@ class _Estimator:
 
     def _outputs(self, X):
         self._check()
-        return self._net.predict(self._transform(X, self._columns, self._data.missing))
+        return self._net.predict(self._transform(X, self._columns, self._missing))
+
+    def score_data(self, X, y):
+        """Evaluate explicit labeled rows using the original training transform."""
+        actual = list(y)
+        predicted = self.predict(X)
+        if len(actual) != len(predicted):
+            raise ValueError("feature and target lengths differ")
+        if self._classification and not set(actual).issubset(self.classes_):
+            raise ValueError("unknown class label")
+        return self._metrics(actual, predicted)
+
+    def save(self, path):
+        self._check()
+        if any(type(c) not in (str, int, float, bool) for c in self.classes_):
+            raise TypeError("checkpoint labels must be plain strings or numbers")
+        metadata = dict(version=1, classes=self.classes_, missing=self._missing,
+                        columns=[[c.mean,c.offset,c.divisor] for c in self._columns],
+                        layers=self.layers, activation=self.activation, seed=self.seed,
+                        loss=self.loss_)
+        raw = json.dumps(metadata, allow_nan=False)
+        dest = Path(path)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+            native = Path(folder)/"network.bin"
+            archive = Path(folder)/"model.zip"
+            self._net.save(native)
+            with zipfile.ZipFile(archive, "w") as z:
+                z.write(native, "network.bin")
+                z.writestr("metadata.json", raw)
+            archive.replace(dest)
 
     def evaluate(self, split="test"):
         self._check()
+        if self._data is None:
+            raise ValueError("loaded estimators have no stored dataset; use score_data(X, y)")
         ids = self.splits_.get(split)
         if not ids:
             raise ValueError("unknown or empty split; adjust fractions or supply more rows")
@@ -215,3 +251,43 @@ class Regressor(_Estimator):
         variance = statistics.pvariance(y)
         return dict(mse=mse, mae=statistics.mean(map(abs,errors)),
                     rmse=math.sqrt(mse), r2=1-mse/variance if variance else None)
+
+
+def load(path):
+    """Load an estimator archive or a legacy native model."""
+    with open(path, "rb") as stream:
+        if stream.read(2) != b"PK":
+            return _native_load(path)
+    try:
+        with zipfile.ZipFile(path) as z:
+            if sorted(z.namelist()) != ["metadata.json", "network.bin"]:
+                raise ValueError("invalid estimator archive")
+            if any(i.compress_type != zipfile.ZIP_STORED for i in z.infolist()):
+                raise ValueError("expected uncompressed entries")
+            meta = json.loads(z.read("metadata.json"))
+            if meta["version"] != 1 or meta["missing"] not in ("mean", "error"):
+                raise ValueError("unknown estimator format")
+            labels = tuple(meta["classes"])
+            if len(labels)==1 or len(set(labels))!=len(labels):
+                raise ValueError("invalid class labels")
+            columns = tuple(_Column(*map(_number, row)) for row in meta["columns"])
+            if not columns or any(c.divisor <= 0 for c in columns):
+                raise ValueError("invalid scaling parameters")
+            cls = Classifier if labels else Regressor
+            model = cls(meta["layers"],activation=meta["activation"],seed=meta["seed"])
+            with tempfile.TemporaryDirectory() as folder:
+                native = Path(folder)/"network.bin"
+                with z.open("network.bin") as src, native.open("wb") as dst:
+                    while chunk := src.read(1024*1024):
+                        dst.write(chunk)
+                model._net = _native_load(native)
+            model._data, model.splits_ = None, {}
+            model.classes_, model.loss_ = labels, _number(meta["loss"])
+            model._columns, model._missing = columns, meta["missing"]
+            # Check dimensions against the native payload before returning.
+            output = model._net.predict([[0.0]*len(columns)])[0]
+            if (len(output) if isinstance(output,list) else 1) != (len(labels) if len(labels)>2 else 1):
+                raise ValueError("inconsistent checkpoint dimensions")
+            return model
+    except (zipfile.BadZipFile, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("invalid estimator archive") from exc

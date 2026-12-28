@@ -31,7 +31,7 @@ use training rows only. Entirely missing training columns raise ValueError.
 Classification precision, recall and F1 are macro averages with undefined
 terms scored zero. Confusion matrix rows are actual labels and columns are
 predictions. Regression reports MSE, MAE, RMSE and R² (None for constant
-targets). Native ANN checkpoints do not include this Python preprocessing layer.
+targets). Use model.save("model.axon") and ax.load("model.axon") to preserve the fitted transform and labels. See [API](docs/API.md) and [benchmarks](docs/benchmark.md).
 
 ## Build from source
 

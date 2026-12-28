@@ -1,2 +1,6 @@
 include axon_core.h
 include matrix.h
+include test*.py test*.c benchmark.c
+recursive-include examples *.csv *.py
+recursive-include docs *.md
+recursive-include benchmarks *.py

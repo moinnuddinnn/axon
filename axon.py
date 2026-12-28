@@ -1,6 +1,6 @@
 """Python declarations for AXON's native dense networks."""
 from dataclasses import dataclass
-from ann import ANN, load
+from ann import ANN
 
 __all__ = ["ANN", "load", "Sequential", "Dense", "Dropout"]
 
@@ -63,6 +63,6 @@ def Sequential(layers, *, seed=42, loss=None):
         config.append((act, 0.0, int(he)))
     return ANN(widths, task=task, seed=seed, _config=tuple(config))
 
-from _axon_data import Dataset, Classifier, Regressor
+from _axon_data import Dataset, Classifier, Regressor, load
 
 __all__ += ["Dataset", "Classifier", "Regressor"]

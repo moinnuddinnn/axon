@@ -204,3 +204,28 @@ class DataTests(unittest.TestCase):
         tiny = axon.Classifier().fit(axon.Dataset([[1],[2]],[0,1]),epochs=1)
         with self.assertRaises(ValueError):
             tiny.evaluate()
+
+
+class ArchiveTests(unittest.TestCase):
+    def test_estimators(self):
+        import tempfile
+        from pathlib import Path
+        import zipfile
+        X = [[None,1],[2,4],[3,7]]*10
+        for cls, labels in [(axon.Classifier,["red","blue","green"]),
+                            (axon.Classifier,[42,11,11]),(axon.Regressor,[1.,2.,3.])]:
+            y = labels*10
+            model = cls([5]).fit(axon.Dataset(X,y,scale="minmax"),epochs=15)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)/"model.axon"
+                model.save(path)
+                saved = axon.load(path)
+                self.assertEqual(saved.predict(X), model.predict(X))
+                self.assertEqual(saved.score_data(X,y),model.score_data(X,y))
+                with self.assertRaises(ValueError):
+                    saved.evaluate()
+                with zipfile.ZipFile(path) as z:
+                    self.assertEqual(sorted(z.namelist()),["metadata.json","network.bin"])
+                path.write_bytes(path.read_bytes()[:40])
+                with self.assertRaises(ValueError):
+                    axon.load(path)
