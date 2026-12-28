@@ -99,6 +99,8 @@ else:
     torch.set_num_threads(1)
     models.append(pytorch)
 warnings.filterwarnings("ignore",category=ConvergenceWarning)
+import csv, sys
+rows = []
 for factory in models:
     times, scores = [], []
     for seed in (0,41,42,43):
@@ -109,5 +111,11 @@ for factory in models:
         if seed:
             times.append(elapsed*1000)
             scores.append(np.mean(np.asarray(predict())==labels))
+            rows.append([factory.__name__,seed,elapsed*1000,float(scores[-1])])
     print(factory.__name__, "%.2f ms median, %.2f%% mean accuracy" %
           (statistics.median(times),100*statistics.mean(scores)))
+if len(sys.argv)==2:
+    with open(sys.argv[1],"w",newline="") as stream:
+        writer = csv.writer(stream,lineterminator="\n")
+        writer.writerow(["model","seed","milliseconds","accuracy"])
+        writer.writerows(rows)

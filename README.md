@@ -4,6 +4,8 @@ Train fully connected neural networks on a CPU with a C17 engine and a
 Python interface. AXON accepts lists or CSV data and has no required
 third-party Python runtime packages.
 
+[Run verification in Colab](https://colab.research.google.com/github/moinnuddinnn/axon/blob/main/notebooks/verification.ipynb) · [Numerical verification and results](verification/README.md)
+
 **1.0.0rc1 · MIT · Source installation**
 
 [API](docs/API.md) · [Benchmarks](docs/benchmark.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
