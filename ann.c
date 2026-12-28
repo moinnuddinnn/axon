@@ -66,7 +66,7 @@ static PyObject *ann_new(PyTypeObject *type, PyObject *args, PyObject *kw) {
         PyErr_SetString(PyExc_ValueError, "unknown activation or task");
         return NULL;
     }
-    seq = PySequence_Fast(layers, "layers must be a list, e.g. [2, 8, 1]");
+    seq = PySequence_Tuple(layers);
     if (!seq) return NULL;
     Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
     ANN *s = (ANN *)type->tp_alloc(type, 0);
@@ -86,6 +86,11 @@ static PyObject *ann_new(PyTypeObject *type, PyObject *args, PyObject *kw) {
             goto fail;
         }
         s->size[i] = (int)v;
+    }
+    if ((s->task == MULTI && s->size[s->n - 1] < 2) ||
+        (s->task == BINARY && s->size[s->n - 1] != 1)) {
+        PyErr_SetString(PyExc_ValueError, "incompatible task and output width");
+        goto fail;
     }
     if (build(s)) goto fail;
     for (int l = 1; l < s->n; l++) {
@@ -203,7 +208,10 @@ static double *forward(ANN *s, const double *x, double *a) {
 static void backward(ANN *s, const double *a, const double *y,
                      double *d, double *g, Py_ssize_t total) {
     Py_ssize_t end = total - s->size[s->n - 1];
-    for (int j = 0; j < s->size[s->n - 1]; j++) d[end + j] = a[end + j] - y[j];
+    for (int j = 0; j < s->size[s->n - 1]; j++) {
+        double error = a[end + j] - y[j];
+        d[end + j] = s->task == REGRESSION ? 2.0 * error / s->size[s->n - 1] : error;
+    }
     for (int l = s->n - 1; l > 0; l--) {
         int ni = s->size[l - 1], no = s->size[l];
         Py_ssize_t prev = end - ni;
@@ -247,7 +255,7 @@ static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|idip", keys,
                                      &Xo, &yo, &epochs, &lr, &batch, &verbose))
         return NULL;
-    if (epochs < 1 || batch < 1 || !(lr > 0)) {
+    if (epochs < 1 || batch < 1 || !isfinite(lr) || lr <= 0) {
         PyErr_SetString(PyExc_ValueError, "epochs, batch and lr must be positive");
         return NULL;
     }
@@ -264,7 +272,25 @@ static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
         PyErr_SetString(PyExc_ValueError, "X and y have different lengths");
         goto done;
     }
-    if (s->task == AUTO) s->task = detect_task(y, rows, no);
+    int task = s->task == AUTO ? detect_task(y, rows, no) : s->task;
+    if (task != REGRESSION) {
+        for (Py_ssize_t r = 0; r < rows; ++r) {
+            double sum = 0;
+            for (int j = 0; j < no; ++j) {
+                double label = y[r * no + j];
+                if (label < 0 || label > 1) {
+                    PyErr_SetString(PyExc_ValueError, "target must be in [0, 1]");
+                    goto done;
+                }
+                sum += label;
+            }
+            if (task == MULTI && fabs(sum - 1.0) > 1e-7) {
+                PyErr_SetString(PyExc_ValueError, "class probabilities must sum to one");
+                goto done;
+            }
+        }
+    }
+    s->task = task;
 
     a = PyMem_Calloc(total, sizeof(double));
     d = PyMem_Calloc(total, sizeof(double));
@@ -296,7 +322,7 @@ static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
                     else if (s->task == MULTI)
                         loss -= target[j] * log(o);
                     else
-                        loss += (out[j] - target[j]) * (out[j] - target[j]);
+                        loss += (out[j] - target[j]) * (out[j] - target[j]) / no;
                 }
                 backward(s, a, target, d, g, total);
             }
@@ -324,6 +350,10 @@ done:
 }
 
 static PyObject *ann_predict(ANN *s, PyObject *Xo) {
+    if (s->task == AUTO) {
+        PyErr_SetString(PyExc_RuntimeError, "train first or specify task");
+        return NULL;
+    }
     int ni = s->size[0], no = s->size[s->n - 1];
     Py_ssize_t rows, total = 0;
     for (int l = 0; l < s->n; l++) total += s->size[l];
@@ -383,6 +413,11 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
     if (fread(s->size, sizeof(int), s->n, f) != (size_t)s->n) goto bad;
     for (int i = 0; i < s->n; i++)
         if (s->size[i] < 1 || s->size[i] > MAXN) goto bad;
+    if ((s->task == MULTI && s->size[s->n - 1] < 2) ||
+        (s->task == BINARY && s->size[s->n - 1] != 1)) {
+        PyErr_SetString(PyExc_ValueError, "incompatible task and output width");
+        goto fail;
+    }
     if (build(s)) goto fail;
     if (fread(s->p, sizeof(double), s->np, f) != (size_t)s->np) goto bad;
     fclose(f);
