@@ -1,3 +1,4 @@
+#include "matrix.h"
 #include "axon_core.h"
 #include <stdlib.h>
 #include <string.h>
@@ -48,71 +49,68 @@ int axon_init(Axon *s, const int *sizes, int n, int a, int task, uint64_t seed) 
 }
 
 /* activations of all layers live back to back in a */
-static double *forward(Axon *s, const double *x, double *a, double *logits) {
-    memcpy(a, x, s->size[0] * sizeof(double));
-    double *in = a;
-    for (int l = 1; l < s->n; l++) {
-        int ni = s->size[l - 1], no = s->size[l];
-        double *out = in + ni;
-        const double *w = s->p + s->off[l], *b = w + (ptrdiff_t)ni * no;
-        for (int j = 0; j < no; j++) {
-            double z = b[j];
-            for (int i = 0; i < ni; i++) z += w[(ptrdiff_t)j * ni + i] * in[i];
-            if (!isfinite(z)) return NULL;
-            if (l < s->n - 1)
-                z = s->act == TANH ? tanh(z)
-                  : s->act == RELU ? (z > 0 ? z : 0)
-                  : 1 / (1 + exp(-z));
-            else {
-                if (logits) logits[j] = z;
-                if (s->task == BINARY)
-                z = 1 / (1 + exp(-z));
+/* Each layer occupies a contiguous [count, width] block. */
+static double *forward(Axon *s, double *in, ptrdiff_t count, double *logits) {
+    for (int l=1; l<s->n; ++l) {
+        int ni = s->size[l-1], no = s->size[l];
+        AxMatrix w = ax_view(s->p + s->off[l], no, ni);
+        AxMatrix out = ax_view(in + count*ni, count, no);
+        AxMatrix bias = ax_view(w.data + w.rows*w.cols, 1, no);
+        if (ax_matmul(out, ax_view(in,count,ni), ax_transpose(w)) ||
+            ax_add(out, bias)) return NULL;
+        for (ptrdiff_t r=0; r<count; ++r) {
+            double *row = out.data + r*no;
+            for (int j=0; j<no; ++j) {
+                double z = row[j];
+                if (!isfinite(z)) return NULL;
+                if (l < s->n-1)
+                    row[j] = s->act == TANH ? tanh(z) :
+                             s->act == RELU ? fmax(z,0) : 1/(1+exp(-z));
+                else {
+                    if (logits) logits[r*no+j] = z;
+                    if (s->task == BINARY) row[j] = 1/(1+exp(-z));
+                }
             }
-            out[j] = z;
+            if (l == s->n-1 && s->task == MULTI) {
+                double peak = row[0], sum = 0;
+                for (int j=1; j<no; ++j) peak = fmax(peak,row[j]);
+                for (int j=0; j<no; ++j) sum += row[j] = exp(row[j]-peak);
+                for (int j=0; j<no; ++j) row[j] /= sum;
+            }
         }
-        if (l == s->n - 1 && s->task == MULTI) {   /* softmax */
-            double m = out[0], sum = 0;
-            for (int j = 1; j < no; j++) if (out[j] > m) m = out[j];
-            for (int j = 0; j < no; j++) sum += out[j] = exp(out[j] - m);
-            for (int j = 0; j < no; j++) out[j] /= sum;
-        }
-        in = out;
+        in = out.data;
     }
     return in;
 }
 
 double *axon_forward(Axon *s, const double *x, double *a) {
     if (!s || !s->p || !x || !a || s->task == AUTO) return NULL;
-    return forward(s, x, a, NULL);
+    memmove(a, x, s->size[0]*sizeof(double));
+    return forward(s, a, 1, NULL);
 }
 
-static void backward(Axon *s, const double *a, const double *y,
-                     double *d, double *g, ptrdiff_t total) {
-    ptrdiff_t end = total - s->size[s->n - 1];
-    for (int j = 0; j < s->size[s->n - 1]; j++) {
-        double error = a[end + j] - y[j];
-        d[end + j] = s->task == REGRESSION ? 2.0 * error / s->size[s->n - 1] : error;
-    }
-    for (int l = s->n - 1; l > 0; l--) {
-        int ni = s->size[l - 1], no = s->size[l];
-        ptrdiff_t prev = end - ni;
-        const double *w = s->p + s->off[l];
-        double *gw = g + s->off[l], *gb = gw + (ptrdiff_t)ni * no;
-        for (int j = 0; j < no; j++) {
-            double dj = d[end + j];
-            gb[j] += dj;
-            for (int i = 0; i < ni; i++) gw[(ptrdiff_t)j * ni + i] += dj * a[prev + i];
-        }
-        if (l > 1)
-            for (int i = 0; i < ni; i++) {
-                double sum = 0, v = a[prev + i];
-                for (int j = 0; j < no; j++) sum += w[(ptrdiff_t)j * ni + i] * d[end + j];
-                d[prev + i] = sum * (s->act == TANH ? 1 - v * v
-                                   : s->act == RELU ? (v > 0)
-                                   : v * (1 - v));
+static int backward(Axon *s, double *a, double *d, double *g,
+                    ptrdiff_t end, ptrdiff_t count) {
+    for (int l=s->n-1; l>0; --l) {
+        int ni = s->size[l-1], no = s->size[l];
+        ptrdiff_t prev = end - count*ni;
+        AxMatrix delta = ax_view(d+end,count,no);
+        AxMatrix gw = ax_view(g+s->off[l],no,ni);
+        AxMatrix gb = ax_view(gw.data+gw.rows*gw.cols,1,no);
+        if (ax_matmul(gw, ax_transpose(delta), ax_view(a+prev,count,ni)) ||
+            ax_colsum(gb,delta)) return AX_INVALID;
+        if (l>1) {
+            if (ax_matmul(ax_view(d+prev,count,ni),delta,
+                          ax_view(s->p+s->off[l],no,ni))) return AX_INVALID;
+            for (ptrdiff_t i=prev; i<end; ++i) {
+                double v = a[i];
+                d[i] *= s->act == TANH ? 1-v*v :
+                        s->act == RELU ? (v>0) : v*(1-v);
             }
+        }
         end = prev;
     }
+    return AX_OK;
 }
 
 static int detect_task(const double *y, ptrdiff_t rows, int width) {
@@ -159,8 +157,9 @@ int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
             }
         }
     }
-    a = calloc(total, sizeof(double));
-    d = calloc(total, sizeof(double));
+    ptrdiff_t capacity = rows < batch ? rows : batch;
+    a = ax_alloc(capacity,total).data;
+    d = ax_alloc(capacity,total).data;
     g = calloc(s->np, sizeof(double));
     m = calloc(s->np, sizeof(double));
     v = calloc(s->np, sizeof(double));
@@ -178,22 +177,24 @@ int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
         loss = 0;
         for (ptrdiff_t start = 0; start < rows; start += batch) {
             ptrdiff_t count = rows - start < batch ? rows - start : batch;
-            memset(g, 0, s->np * sizeof(double));
-            for (ptrdiff_t k = 0; k < count; k++) {
-                ptrdiff_t r = order[start + k];
-                const double *target = y + r * no;
-                /* Reuse delta storage for logits until backward starts. */
-                double *out = forward(s, X + r * ni, a, d);
-                if (!out) { status = AX_NUMERIC; goto done; }
+            for (ptrdiff_t k=0; k<count; ++k)
+                memcpy(a+k*ni, X+order[start+k]*ni, ni*sizeof(double));
+            ptrdiff_t end = count*(total-no);
+            /* The last delta block holds logits until loss evaluation. */
+            double *pred = forward(s,a,count,d+end);
+            if (!pred) { status = AX_NUMERIC; goto done; }
+            for (ptrdiff_t k=0; k<count; ++k) {
+                const double *target = y+order[start+k]*no;
+                double *out = pred+k*no, *z = d+end+k*no;
                 if (s->task == BINARY) {
-                    loss += fmax(d[0], 0) - target[0]*d[0] + log1p(exp(-fabs(d[0])));
+                    loss += fmax(z[0], 0) - target[0]*z[0] + log1p(exp(-fabs(z[0])));
                 } else if (s->task == MULTI) {
-                    double max = d[0], sum = 0;
-                    for (int j=1; j<no; ++j) max = fmax(max, d[j]);
-                    for (int j=0; j<no; ++j) sum += exp(d[j]-max);
+                    double max = z[0], sum = 0;
+                    for (int j=1; j<no; ++j) max = fmax(max, z[j]);
+                    for (int j=0; j<no; ++j) sum += exp(z[j]-max);
                     double normalizer = log(sum);
                     for (int j=0; j<no; ++j)
-                        if (target[j]) loss += target[j] * ((max-d[j]) + normalizer);
+                        if (target[j]) loss += target[j] * ((max-z[j]) + normalizer);
                 } else {
                     for (int j=0; j<no; ++j) {
                         double error = out[j] - target[j];
@@ -201,8 +202,13 @@ int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
                     }
                 }
                 if (!isfinite(loss)) { status = AX_NUMERIC; goto done; }
-                backward(s, a, target, d, g, total);
+                for (int j=0; j<no; ++j) {
+                    double error = out[j]-target[j];
+                    z[j] = s->task == REGRESSION ? 2*error/no : error;
+                }
             }
+            status = backward(s,a,d,g,end,count);
+            if (status != AX_OK) goto done;
             b1 *= 0.9; b2 *= 0.999;               /* Adam */
             for (ptrdiff_t k = 0; k < s->np; k++) {
                 double gr = g[k] / count;
