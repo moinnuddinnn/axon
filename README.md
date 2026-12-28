@@ -2,6 +2,37 @@
 
 A CPU library for fully connected networks in C and Python. Uses the CPython API and system math library. No third-party Python runtime dependencies.
 
+## Five-line CSV example (0.7.0)
+
+After installing from source, run this from the repository root with the included synthetic data.
+
+```python
+import axon as ax
+data = ax.Dataset.from_csv("examples/points.csv", target="group")
+model = ax.Classifier([16, 8])
+model.fit(data, epochs=100)
+print(model.evaluate())
+```
+
+Use Regressor for a single numeric target. Supply numeric feature columns in
+the same order at prediction time. CSV class labels stay strings. Classifier
+predict returns labels and predict_proba returns probabilities in classes_ order.
+The standard-library data layer accepts Dataset(X, y) too. Training runs in C.
+
+Dataset defaults to test_size=.2, validation_size=.1, seed=42. Classification
+splits by class, preserving training examples. Counts round per group and
+tiny datasets can have empty splits. evaluate() uses test rows, and
+evaluate("validation") uses validation rows. Empty splits raise ValueError.
+These random splits assume independent rows. Each fit creates a fresh model.
+
+Missing feature markers (blank, NA, NaN, ?) use the training mean, or set
+missing="error". Select scale="standard", "minmax" or None. All statistics
+use training rows only. Entirely missing training columns raise ValueError.
+Classification precision, recall and F1 are macro averages with undefined
+terms scored zero. Confusion matrix rows are actual labels and columns are
+predictions. Regression reports MSE, MAE, RMSE and R² (None for constant
+targets). Native ANN checkpoints do not include this Python preprocessing layer.
+
 ## Build from source
 
 With CPython, matching development headers and a C compiler, run `python -m pip install .` in a virtual environment.

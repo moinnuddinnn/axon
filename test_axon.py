@@ -144,3 +144,63 @@ class OptimizerTests(unittest.TestCase):
                      dict(weight_decay=.1),dict(optimizer="adamw", weight_decay=-1)):
             with self.assertRaises(ValueError):
                 net.train([[0]],[1],epochs=1,**args)
+
+
+class DataTests(unittest.TestCase):
+    def test_csv(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"sample.csv"
+            path.write_text("x,label,y\n" + "".join(
+                f'{i},"group,{i}",?\n{i},"group,{i}",{i}\n'*10 for i in range(3)))
+            data = axon.Dataset.from_csv(path, target="label")
+            m = axon.Classifier([8]).fit(data,epochs=200)
+            self.assertEqual(m.evaluate()["accuracy"],1)
+            self.assertEqual(m.predict([[2,None]]), ["group,2"])
+            self.assertEqual(sum(map(len,m.splits_.values())),60)
+            self.assertEqual(len(set(sum(m.splits_.values(),[]))),60)
+            self.assertEqual(m.splits_,data.split(stratify=True))
+            self.assertEqual(m.evaluate("validation")["accuracy"],1)
+
+    def test_leakage(self):
+        y = list(range(20))
+        X = [[float(i),1] for i in y]
+        for scale in ("standard","minmax",None):
+            data = axon.Dataset(X,y,scale=scale)
+            changed = [r[:] for r in X]
+            parts = data.split()
+            for i in parts["test"]+parts["validation"]:
+                changed[i] = [1e9,-1e9]
+            a = axon.Regressor().fit(data,epochs=5)
+            b = axon.Regressor().fit(axon.Dataset(changed,y,scale=scale),epochs=5)
+            self.assertEqual(a.predict([[None,1],[2,1]]),b.predict([[None,1],[2,1]]))
+            self.assertEqual(a.loss_,b.loss_)
+            self.assertIn("r2",a.evaluate())
+
+    def test_binary(self):
+        m = axon.Classifier().fit(axon.Dataset([[0],[1]]*10,["a","b"]*10),epochs=60)
+        self.assertEqual(m.predict([[0],[1]]),["a","b"])
+        self.assertAlmostEqual(sum(m.predict_proba([[1]])[0]),1)
+        scores = m._metrics(["a","a","b","b"],["a","a","a","b"])
+        self.assertAlmostEqual(scores["f1"],(4/5+2/3)/2)
+        self.assertEqual(scores["accuracy"],.75)
+        self.assertEqual(scores["confusion_matrix"],[[2,0],[1,1]])
+
+    def test_regression_metrics(self):
+        scores = axon.Regressor()._metrics([1,3],[2,2])
+        self.assertEqual(scores,dict(mse=1,mae=1,rmse=1,r2=0))
+        self.assertIsNone(axon.Regressor()._metrics([2],[2])["r2"])
+
+    def test_errors(self):
+        with self.assertRaises(ValueError):
+            axon.Dataset([[1],[None]],[1,2],missing="error")
+        with self.assertRaises(ValueError):
+            axon.Dataset([[1],[2,3]],[1,2])
+        with self.assertRaises(ValueError):
+            axon.Regressor().fit(axon.Dataset([[None]]*5,[1]*5))
+        with self.assertRaises(RuntimeError):
+            axon.Classifier().evaluate()
+        tiny = axon.Classifier().fit(axon.Dataset([[1],[2]],[0,1]),epochs=1)
+        with self.assertRaises(ValueError):
+            tiny.evaluate()

@@ -62,3 +62,7 @@ def Sequential(layers, *, seed=42, loss=None):
         he = layer.init == "he_uniform" or (layer.init == "auto" and layer.activation == "relu")
         config.append((act, 0.0, int(he)))
     return ANN(widths, task=task, seed=seed, _config=tuple(config))
+
+from _axon_data import Dataset, Classifier, Regressor
+
+__all__ += ["Dataset", "Classifier", "Regressor"]
