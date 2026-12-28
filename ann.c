@@ -338,7 +338,21 @@ fail:
     return NULL;
 }
 
+/* Expose topology for checking estimator metadata without running inference. */
+static PyObject *ann_layout(ANN *s, PyObject *unused) {
+    PyObject *sizes = PyTuple_New(s->core.n);
+    if (!sizes) return NULL;
+    for (int i=0; i<s->core.n; ++i) {
+        PyObject *width = PyLong_FromLong(s->core.size[i]);
+        if (!width) { Py_DECREF(sizes); return NULL; }
+        PyTuple_SET_ITEM(sizes,i,width);
+    }
+    const char *task = s->core.task == AUTO ? "auto" : TASKS[s->core.task];
+    return Py_BuildValue("Ns",sizes,task);
+}
+
 static PyMethodDef methods[] = {
+    {"_layout", (PyCFunction)ann_layout, METH_NOARGS, NULL},
     {"train", (PyCFunction)(void (*)(void))ann_train, METH_VARARGS | METH_KEYWORDS,
      "train(X, y, epochs=1000, lr=0.01, batch=32, verbose=False, *, optimizer, clip_norm, decay, weight_decay, reset) -> final loss"},
     {"predict", (PyCFunction)ann_predict, METH_O, "predict(X) -> list"},

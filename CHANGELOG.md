@@ -1,0 +1,28 @@
+# Changelog
+
+## 1.0.0rc1
+
+- Check estimator task and full layer dimensions against the native network on load.
+- Reject invalid label metadata and mismatched binary and regression archives.
+- Isolate integration-test checkpoints in temporary directories.
+- Add MIT licensing, contribution guidance and Linux sanitizer checks.
+
+## 0.9.0
+
+Estimator archives, digits comparisons and distribution automation.
+
+## 0.8.0
+
+Runtime AVX2 dispatch, buffer reuse and finite-difference gradient testing.
+
+## 0.7.0
+
+CSV loading, held-out evaluation and training-only preprocessing.
+
+## 0.6.0
+
+Stateful optimizers, scheduling, clipping and resumable ANN3 checkpoints.
+
+## 0.1.0 through 0.5.0
+
+Initial dense network, standalone C engine, matrix operations and sequential layers.

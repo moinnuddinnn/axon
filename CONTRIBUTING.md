@@ -1,0 +1,18 @@
+# Contributing to AXON
+
+Create a branch from main. Use a clean virtual environment with CPython, matching
+development headers and a C17 compiler. Run these commands from the checkout.
+
+```sh
+python -m pip install .
+python -m unittest -v test_axon
+python test.py
+python -I test_installed.py
+cc -std=c17 -Wall -Wextra -Werror test_gradients.c axon_core.c optimizer.c matrix.c -lm -o gradients
+./gradients
+```
+
+Reinstall after C changes. Add a regression test for bug fixes. For numerical
+changes include the gradient check and compare portable and optimized paths.
+Keep benchmark dependencies out of runtime code. Explain API changes in
+docs/API.md and include reproduction steps in your pull request.

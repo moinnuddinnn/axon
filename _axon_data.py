@@ -267,7 +267,15 @@ def load(path):
             meta = json.loads(z.read("metadata.json"))
             if meta["version"] != 1 or meta["missing"] not in ("mean", "error"):
                 raise ValueError("unknown estimator format")
+            if not isinstance(meta["classes"], list) or not isinstance(meta["layers"], list):
+                raise ValueError("invalid layer or class metadata")
             labels = tuple(meta["classes"])
+            if any(type(c) not in (str,int,float,bool) or
+                   (type(c) is float and not math.isfinite(c)) for c in labels):
+                raise ValueError("invalid class label")
+            if meta["activation"] not in ("relu","sigmoid","tanh") or any(
+                    type(n) is not int or n < 1 for n in meta["layers"]):
+                raise ValueError("invalid hidden layer metadata")
             if len(labels)==1 or len(set(labels))!=len(labels):
                 raise ValueError("invalid class labels")
             columns = tuple(_Column(*map(_number, row)) for row in meta["columns"])
@@ -284,10 +292,10 @@ def load(path):
             model._data, model.splits_ = None, {}
             model.classes_, model.loss_ = labels, _number(meta["loss"])
             model._columns, model._missing = columns, meta["missing"]
-            # Check dimensions against the native payload before returning.
-            output = model._net.predict([[0.0]*len(columns)])[0]
-            if (len(output) if isinstance(output,list) else 1) != (len(labels) if len(labels)>2 else 1):
-                raise ValueError("inconsistent checkpoint dimensions")
+            width = len(labels) if len(labels)>2 else 1
+            task = "multiclass" if width>1 else "binary" if labels else "regression"
+            if model._net._layout() != ((len(columns), *model.layers, width), task):
+                raise ValueError("checkpoint topology or task mismatch")
             return model
     except (zipfile.BadZipFile, KeyError, TypeError, AttributeError) as exc:
         raise ValueError("invalid estimator archive") from exc

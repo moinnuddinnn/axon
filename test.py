@@ -1,8 +1,16 @@
-import random, ann
-exec(open("example.py").read())
+import random
+import tempfile
+from pathlib import Path
+import ann
+
+X, y = [[0,0],[0,1],[1,0],[1,1]], [0,1,1,0]
+net = ann.ANN([2,8,1])
+net.train(X,y,epochs=1000,lr=.05)
 assert [round(p) for p in net.predict(X)] == y
-net.save("m.bin")
-assert ann.load("m.bin").predict(X) == net.predict(X)
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder)/"model.bin"
+    net.save(path)
+    assert ann.load(path).predict(X) == net.predict(X)
 
 random.seed(0)
 pts, lab = [], []

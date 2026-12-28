@@ -1,8 +1,28 @@
 # AXON
 
-A CPU library for fully connected networks in C and Python. Uses the CPython API and system math library. No third-party Python runtime dependencies.
+Train fully connected neural networks on a CPU with a C17 engine and a
+Python interface. AXON accepts lists or CSV data and has no required
+third-party Python runtime packages.
 
-## Five-line CSV example (0.7.0)
+**1.0.0rc1 · MIT · Source installation**
+
+[API](docs/API.md) · [Benchmarks](docs/benchmark.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+## Install on Linux or macOS
+
+Use CPython 3.11–3.14 with development headers and a C17 compiler.
+Use a fresh environment because other distributions may share the
+`axon` and `ann` import names. The distribution name is `axon-nn`.
+
+```sh
+git clone https://github.com/moinnuddinnn/axon.git
+cd axon
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+```
+
+## Five-line CSV example
 
 After installing from source, run this from the repository root with the included synthetic data.
 
@@ -33,9 +53,9 @@ terms scored zero. Confusion matrix rows are actual labels and columns are
 predictions. Regression reports MSE, MAE, RMSE and R² (None for constant
 targets). Use model.save("model.axon") and ax.load("model.axon") to preserve the fitted transform and labels. See [API](docs/API.md) and [benchmarks](docs/benchmark.md).
 
-## Build from source
+## Native network interface
 
-With CPython, matching development headers and a C compiler, run `python -m pip install .` in a virtual environment.
+Use this lower-level API to specify all widths explicitly and resume training.
 
 ```python
 import axon
@@ -51,7 +71,7 @@ Use `net.save("model.bin")` and `axon.load("model.bin")` for same-platform infer
 
 ## Verification
 
-Run `python -m unittest -v test_axon` and `python test.py`. The latter creates m.bin in the working directory and measures training fit only.
+Run `python -m unittest -v test_axon` and `python test.py`. The integration examples measure training fit only. Run python -I test_installed.py to check the installed package.
 
 ## Development priorities
 

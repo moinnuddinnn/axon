@@ -229,3 +229,21 @@ class ArchiveTests(unittest.TestCase):
                 path.write_bytes(path.read_bytes()[:40])
                 with self.assertRaises(ValueError):
                     axon.load(path)
+
+    def test_inconsistent_archive(self):
+        import tempfile
+        import json
+        from pathlib import Path
+        from zipfile import ZipFile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"model.axon"
+            axon.Classifier([4]).fit(axon.Dataset([[0],[1]]*8,["a","b"]*8),epochs=2).save(path)
+            with ZipFile(path) as z:
+                meta = json.loads(z.read("metadata.json"))
+                native = z.read("network.bin")
+            for change in ({"classes":[]},{"layers":[5]},{"classes":[None,"b"]}):
+                with ZipFile(path,"w") as z:
+                    z.writestr("network.bin",native)
+                    z.writestr("metadata.json",json.dumps({**meta,**change}))
+                with self.assertRaises(ValueError):
+                    axon.load(path)
