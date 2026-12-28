@@ -4,53 +4,37 @@
 #include <math.h>
 #include <stdint.h>
 
-#define MAXL 16
-#define MAXN 100000
-#define MAXP 50000000
-enum { AUTO = -1, BINARY, MULTI, REGRESSION };
-enum { TANH, RELU, SIGMOID };
+#include "axon_core.h"
+typedef struct {
+    PyObject_HEAD
+    Axon core;
+} ANN;
+
+static int failed(int status) {
+    if (status == AX_OK) return 0;
+    if (status == AX_MEMORY) PyErr_NoMemory();
+    else if (status == AX_NUMERIC) PyErr_SetString(PyExc_FloatingPointError, "nonfinite computation");
+    else if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "invalid network or targets");
+    return 1;
+}
+
+static int progress(int epoch, double loss) {
+    if (epoch) {
+        char msg[96];
+        PyOS_snprintf(msg, sizeof msg, "epoch %d  loss %.6f", epoch, loss);
+        PySys_WriteStdout("%s\n", msg);
+    }
+    return PyErr_CheckSignals();
+}
 static const char *TASKS[] = {"binary", "multiclass", "regression"};
 static const char *ACTS[] = {"tanh", "relu", "sigmoid"};
 
-typedef struct {
-    PyObject_HEAD
-    int n, act, task;              /* n = number of layers incl. input */
-    int size[MAXL];
-    Py_ssize_t off[MAXL], np;      /* parameter offsets and count */
-    double *p;                     /* all weights and biases */
-    uint64_t rng;
-} ANN;
-
 static PyTypeObject ANNType;
-
-static double rnd(ANN *s) {        /* xorshift, uniform in [0,1) */
-    uint64_t x = s->rng;
-    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-    s->rng = x;
-    return (double)(x >> 11) / 9007199254740992.0;
-}
 
 static int lookup(const char *v, const char **names) {
     for (int i = 0; i < 3; i++)
         if (!strcmp(v, names[i])) return i;
     return -1;
-}
-
-/* allocate a network from s->n and s->size */
-static int build(ANN *s) {
-    s->np = 0;
-    for (int l = 1; l < s->n; l++) {
-        s->off[l] = s->np;
-        long long add = (long long)s->size[l] * (s->size[l - 1] + 1);
-        if (add > MAXP - s->np) {
-            PyErr_SetString(PyExc_ValueError, "network is too large");
-            return -1;
-        }
-        s->np += (Py_ssize_t)add;
-    }
-    s->p = PyMem_Calloc(s->np, sizeof(double));
-    if (!s->p) { PyErr_NoMemory(); return -1; }
-    return 0;
 }
 
 static PyObject *ann_new(PyTypeObject *type, PyObject *args, PyObject *kw) {
@@ -75,9 +59,7 @@ static PyObject *ann_new(PyTypeObject *type, PyObject *args, PyObject *kw) {
         PyErr_SetString(PyExc_ValueError, "need 2 to 16 layers");
         goto fail;
     }
-    s->n = (int)n; s->act = a; s->task = t;
-    s->rng = seed * 2654435761ULL + 0x9E3779B97F4A7C15ULL;
-    if (!s->rng) s->rng = 1;
+    s->core.n = (int)n; s->core.act = a; s->core.task = t;
     for (int i = 0; i < n; i++) {
         long v = PyLong_AsLong(PySequence_Fast_GET_ITEM(seq, i));
         if (PyErr_Occurred()) goto fail;
@@ -85,21 +67,9 @@ static PyObject *ann_new(PyTypeObject *type, PyObject *args, PyObject *kw) {
             PyErr_SetString(PyExc_ValueError, "layer size out of range");
             goto fail;
         }
-        s->size[i] = (int)v;
+        s->core.size[i] = (int)v;
     }
-    if ((s->task == MULTI && s->size[s->n - 1] < 2) ||
-        (s->task == BINARY && s->size[s->n - 1] != 1)) {
-        PyErr_SetString(PyExc_ValueError, "incompatible task and output width");
-        goto fail;
-    }
-    if (build(s)) goto fail;
-    for (int l = 1; l < s->n; l++) {
-        int in = s->size[l - 1], out = s->size[l];
-        double lim = sqrt(6.0 / (a == RELU ? in : in + out));
-        double *w = s->p + s->off[l];
-        for (Py_ssize_t k = 0; k < (Py_ssize_t)in * out; k++)
-            w[k] = (2 * rnd(s) - 1) * lim;
-    }
+    if (failed(axon_init(&s->core, s->core.size, n, a, t, seed))) goto fail;
     Py_DECREF(seq);
     return (PyObject *)s;
 fail:
@@ -109,7 +79,7 @@ fail:
 }
 
 static void ann_dealloc(ANN *s) {
-    PyMem_Free(s->p);
+    axon_free(&s->core);
     Py_TYPE(s)->tp_free((PyObject *)s);
 }
 
@@ -175,78 +145,6 @@ fail:
     return NULL;
 }
 
-/* activations of all layers live back to back in a */
-static double *forward(ANN *s, const double *x, double *a) {
-    memcpy(a, x, s->size[0] * sizeof(double));
-    double *in = a;
-    for (int l = 1; l < s->n; l++) {
-        int ni = s->size[l - 1], no = s->size[l];
-        double *out = in + ni;
-        const double *w = s->p + s->off[l], *b = w + (Py_ssize_t)ni * no;
-        for (int j = 0; j < no; j++) {
-            double z = b[j];
-            for (int i = 0; i < ni; i++) z += w[(Py_ssize_t)j * ni + i] * in[i];
-            if (l < s->n - 1)
-                z = s->act == TANH ? tanh(z)
-                  : s->act == RELU ? (z > 0 ? z : 0)
-                  : 1 / (1 + exp(-z));
-            else if (s->task == BINARY)
-                z = 1 / (1 + exp(-z));
-            out[j] = z;
-        }
-        if (l == s->n - 1 && s->task == MULTI) {   /* softmax */
-            double m = out[0], sum = 0;
-            for (int j = 1; j < no; j++) if (out[j] > m) m = out[j];
-            for (int j = 0; j < no; j++) sum += out[j] = exp(out[j] - m);
-            for (int j = 0; j < no; j++) out[j] /= sum;
-        }
-        in = out;
-    }
-    return in;
-}
-
-static void backward(ANN *s, const double *a, const double *y,
-                     double *d, double *g, Py_ssize_t total) {
-    Py_ssize_t end = total - s->size[s->n - 1];
-    for (int j = 0; j < s->size[s->n - 1]; j++) {
-        double error = a[end + j] - y[j];
-        d[end + j] = s->task == REGRESSION ? 2.0 * error / s->size[s->n - 1] : error;
-    }
-    for (int l = s->n - 1; l > 0; l--) {
-        int ni = s->size[l - 1], no = s->size[l];
-        Py_ssize_t prev = end - ni;
-        const double *w = s->p + s->off[l];
-        double *gw = g + s->off[l], *gb = gw + (Py_ssize_t)ni * no;
-        for (int j = 0; j < no; j++) {
-            double dj = d[end + j];
-            gb[j] += dj;
-            for (int i = 0; i < ni; i++) gw[(Py_ssize_t)j * ni + i] += dj * a[prev + i];
-        }
-        if (l > 1)
-            for (int i = 0; i < ni; i++) {
-                double sum = 0, v = a[prev + i];
-                for (int j = 0; j < no; j++) sum += w[(Py_ssize_t)j * ni + i] * d[end + j];
-                d[prev + i] = sum * (s->act == TANH ? 1 - v * v
-                                   : s->act == RELU ? (v > 0)
-                                   : v * (1 - v));
-            }
-        end = prev;
-    }
-}
-
-static int detect_task(const double *y, Py_ssize_t rows, int width) {
-    for (Py_ssize_t r = 0; r < rows; r++) {
-        double sum = 0;
-        for (int j = 0; j < width; j++) {
-            double v = y[r * width + j];
-            if (v != 0 && v != 1) return REGRESSION;
-            sum += v;
-        }
-        if (width > 1 && sum != 1) return REGRESSION;
-    }
-    return width > 1 ? MULTI : BINARY;
-}
-
 static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
     static char *keys[] = {"X", "y", "epochs", "lr", "batch", "verbose", NULL};
     PyObject *Xo, *yo, *result = NULL;
@@ -259,110 +157,39 @@ static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
         PyErr_SetString(PyExc_ValueError, "epochs, batch and lr must be positive");
         return NULL;
     }
-    int ni = s->size[0], no = s->size[s->n - 1];
-    Py_ssize_t rows = 0, yrows = 0, total = 0, t = 0, *order = NULL;
-    double *X = NULL, *y = NULL, *a = NULL, *d = NULL, *g = NULL, *m = NULL, *v = NULL;
-    for (int l = 0; l < s->n; l++) total += s->size[l];
-
+    int ni = s->core.size[0], no = s->core.size[s->core.n - 1];
+    Py_ssize_t rows, yrows;
+    double *X = NULL, *y = NULL;
     X = read_data(Xo, ni, &rows, 0);
     if (!X) goto done;
-    y = read_data(yo, no, &yrows, s->task == AUTO || s->task == MULTI);
+    y = read_data(yo, no, &yrows, s->core.task == AUTO || s->core.task == MULTI);
     if (!y) goto done;
     if (rows != yrows) {
         PyErr_SetString(PyExc_ValueError, "X and y have different lengths");
         goto done;
     }
-    int task = s->task == AUTO ? detect_task(y, rows, no) : s->task;
-    if (task != REGRESSION) {
-        for (Py_ssize_t r = 0; r < rows; ++r) {
-            double sum = 0;
-            for (int j = 0; j < no; ++j) {
-                double label = y[r * no + j];
-                if (label < 0 || label > 1) {
-                    PyErr_SetString(PyExc_ValueError, "target must be in [0, 1]");
-                    goto done;
-                }
-                sum += label;
-            }
-            if (task == MULTI && fabs(sum - 1.0) > 1e-7) {
-                PyErr_SetString(PyExc_ValueError, "class probabilities must sum to one");
-                goto done;
-            }
-        }
-    }
-    s->task = task;
-
-    a = PyMem_Calloc(total, sizeof(double));
-    d = PyMem_Calloc(total, sizeof(double));
-    g = PyMem_Calloc(s->np, sizeof(double));
-    m = PyMem_Calloc(s->np, sizeof(double));
-    v = PyMem_Calloc(s->np, sizeof(double));
-    order = PyMem_Calloc(rows, sizeof(Py_ssize_t));
-    if (!a || !d || !g || !m || !v || !order) { PyErr_NoMemory(); goto done; }
-    for (Py_ssize_t i = 0; i < rows; i++) order[i] = i;
-
-    double b1 = 1, b2 = 1;
-    for (int e = 0; e < epochs; e++) {
-        for (Py_ssize_t i = rows - 1; i > 0; i--) {   /* shuffle */
-            Py_ssize_t j = (Py_ssize_t)(rnd(s) * (i + 1)), tmp = order[i];
-            order[i] = order[j]; order[j] = tmp;
-        }
-        loss = 0;
-        for (Py_ssize_t start = 0; start < rows; start += batch) {
-            Py_ssize_t count = rows - start < batch ? rows - start : batch;
-            memset(g, 0, s->np * sizeof(double));
-            for (Py_ssize_t k = 0; k < count; k++) {
-                Py_ssize_t r = order[start + k];
-                const double *target = y + r * no;
-                double *out = forward(s, X + r * ni, a);
-                for (int j = 0; j < no; j++) {
-                    double o = fmin(fmax(out[j], 1e-12), 1 - 1e-12);
-                    if (s->task == BINARY)
-                        loss -= target[j] * log(o) + (1 - target[j]) * log(1 - o);
-                    else if (s->task == MULTI)
-                        loss -= target[j] * log(o);
-                    else
-                        loss += (out[j] - target[j]) * (out[j] - target[j]) / no;
-                }
-                backward(s, a, target, d, g, total);
-            }
-            b1 *= 0.9; b2 *= 0.999; t++;               /* Adam */
-            for (Py_ssize_t k = 0; k < s->np; k++) {
-                double gr = g[k] / count;
-                m[k] = 0.9 * m[k] + 0.1 * gr;
-                v[k] = 0.999 * v[k] + 0.001 * gr * gr;
-                s->p[k] -= lr * (m[k] / (1 - b1)) / (sqrt(v[k] / (1 - b2)) + 1e-8);
-            }
-            if (PyErr_CheckSignals()) goto done;       /* allow Ctrl+C */
-        }
-        loss /= rows;
-        if (verbose && (e % (epochs / 10 ? epochs / 10 : 1) == 0 || e == epochs - 1)) {
-            char msg[96];
-            PyOS_snprintf(msg, sizeof msg, "epoch %d/%d  loss %.6f", e + 1, epochs, loss);
-            PySys_WriteStdout("%s\n", msg);
-        }
-    }
-    result = PyFloat_FromDouble(loss);
+    if (!failed(axon_train(&s->core, X, y, rows, epochs, lr, batch, verbose, progress, &loss)))
+        result = PyFloat_FromDouble(loss);
 done:
-    PyMem_Free(X); PyMem_Free(y); PyMem_Free(a); PyMem_Free(d);
-    PyMem_Free(g); PyMem_Free(m); PyMem_Free(v); PyMem_Free(order);
+    PyMem_Free(X);
+    PyMem_Free(y);
     return result;
 }
-
 static PyObject *ann_predict(ANN *s, PyObject *Xo) {
-    if (s->task == AUTO) {
+    if (s->core.task == AUTO) {
         PyErr_SetString(PyExc_RuntimeError, "train first or specify task");
         return NULL;
     }
-    int ni = s->size[0], no = s->size[s->n - 1];
+    int ni = s->core.size[0], no = s->core.size[s->core.n - 1];
     Py_ssize_t rows, total = 0;
-    for (int l = 0; l < s->n; l++) total += s->size[l];
+    for (int l = 0; l < s->core.n; l++) total += s->core.size[l];
     double *X = read_data(Xo, ni, &rows, 0);
     if (!X) return NULL;
     double *a = PyMem_Calloc(total, sizeof(double));
     PyObject *res = a ? PyList_New(rows) : PyErr_NoMemory();
     for (Py_ssize_t r = 0; res && r < rows; r++) {
-        double *out = forward(s, X + r * ni, a);
+        double *out = axon_forward(&s->core, X + r * ni, a);
+        if (!out) { failed(AX_NUMERIC); Py_CLEAR(res); break; }
         PyObject *item;
         if (no == 1) item = PyFloat_FromDouble(out[0]);
         else {
@@ -387,10 +214,10 @@ static PyObject *ann_save(ANN *s, PyObject *args) {
     FILE *f = fopen(PyBytes_AS_STRING(path), "wb");
     Py_DECREF(path);
     if (!f) return PyErr_SetFromErrno(PyExc_OSError);
-    int head[3] = {s->n, s->act, s->task};
+    int head[3] = {s->core.n, s->core.act, s->core.task};
     int ok = fwrite("ANN1", 1, 4, f) == 4 && fwrite(head, sizeof(int), 3, f) == 3
-          && fwrite(s->size, sizeof(int), s->n, f) == (size_t)s->n
-          && fwrite(s->p, sizeof(double), s->np, f) == (size_t)s->np;
+          && fwrite(s->core.size, sizeof(int), s->core.n, f) == (size_t)s->core.n
+          && fwrite(s->core.p, sizeof(double), s->core.np, f) == (size_t)s->core.np;
     if (fclose(f) || !ok) return PyErr_SetFromErrno(PyExc_OSError);
     Py_RETURN_NONE;
 }
@@ -409,17 +236,19 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
         || fread(head, sizeof(int), 3, f) != 3 || head[0] < 2 || head[0] > MAXL
         || head[1] < TANH || head[1] > SIGMOID
         || head[2] < AUTO || head[2] > REGRESSION) goto bad;
-    s->n = head[0]; s->act = head[1]; s->task = head[2]; s->rng = 1;
-    if (fread(s->size, sizeof(int), s->n, f) != (size_t)s->n) goto bad;
-    for (int i = 0; i < s->n; i++)
-        if (s->size[i] < 1 || s->size[i] > MAXN) goto bad;
-    if ((s->task == MULTI && s->size[s->n - 1] < 2) ||
-        (s->task == BINARY && s->size[s->n - 1] != 1)) {
+    s->core.n = head[0]; s->core.act = head[1]; s->core.task = head[2]; s->core.rng = 1;
+    if (fread(s->core.size, sizeof(int), s->core.n, f) != (size_t)s->core.n) goto bad;
+    for (int i = 0; i < s->core.n; i++)
+        if (s->core.size[i] < 1 || s->core.size[i] > MAXN) goto bad;
+    if ((s->core.task == MULTI && s->core.size[s->core.n - 1] < 2) ||
+        (s->core.task == BINARY && s->core.size[s->core.n - 1] != 1)) {
         PyErr_SetString(PyExc_ValueError, "incompatible task and output width");
         goto fail;
     }
-    if (build(s)) goto fail;
-    if (fread(s->p, sizeof(double), s->np, f) != (size_t)s->np) goto bad;
+    if (failed(axon_init(&s->core, s->core.size, s->core.n, s->core.act, s->core.task, 1))) goto fail;
+    if (fread(s->core.p, sizeof(double), s->core.np, f) != (size_t)s->core.np) goto bad;
+    for (Py_ssize_t i=0; i<s->core.np; ++i) if (!isfinite(s->core.p[i])) goto bad;
+    if (fgetc(f) != EOF || ferror(f)) goto bad;
     fclose(f);
     return (PyObject *)s;
 bad:

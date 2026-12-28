@@ -24,4 +24,11 @@ Run `python -m unittest -v test_axon` and `python test.py`. The latter creates m
 
 ## Development priorities
 
-Separate the C engine from CPython, check gradients numerically, compute classification losses from logits, persist optimizer state, then benchmark batch operations. The current prototype uses double precision and sample-wise forward passes.
+Check gradients numerically, persist optimizer state, then benchmark batch operations. The current prototype uses double precision and sample-wise forward passes.
+
+## Standalone C17 engine (0.3.0)
+
+Run `gcc -std=c17 -Wall -Wextra -Werror axon_core.c test_native.c -lm -o /tmp/axon-test && /tmp/axon-test`.
+See test_native.c for the complete training lifecycle. Supply dense arrays of doubles in row-major order, including one-hot rows for multiclass targets. Keep the network alive during training and release it with axon_free. Prediction requires a resolved task and a scratch array large enough for all layers. The returned output points into that scratch array.
+
+Classification uses logits for stable loss evaluation. A numerical error aborts the current batch before its weights are applied. Earlier batches remain applied. The Python extension handles input conversion, checkpoint I/O and interrupt polling.
