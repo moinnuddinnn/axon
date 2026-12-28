@@ -15,6 +15,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: gcc -std=c17 -Wall -Wextra -Werror matrix.c test_matrix.c -o /tmp/matrix && /tmp/matrix
       - run: gcc -std=c17 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_native.c -lm -o /tmp/native && /tmp/native
+      - run: gcc -std=c17 -O3 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_gradients.c -lm -o /tmp/grad && /tmp/grad
+      - run: gcc -std=c17 -O3 -DAXON_SCALAR matrix.c test_matrix.c -o /tmp/scalar && /tmp/scalar
       - run: python -m pip install .
       - run: python -m unittest -v test_axon
       - run: python test.py

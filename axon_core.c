@@ -112,7 +112,7 @@ double *axon_forward(Axon *s, const double *x, double *a) {
 }
 
 static int backward(Axon *s, double *a, double *d, double *g,
-                    ptrdiff_t end, ptrdiff_t count, const double *deriv) {
+                    ptrdiff_t end, ptrdiff_t count) {
     for (int l=s->n-1; l>0; --l) {
         int ni = s->size[l-1], no = s->size[l];
         ptrdiff_t prev = end - count*ni;
@@ -122,10 +122,12 @@ static int backward(Axon *s, double *a, double *d, double *g,
         if (ax_matmul(gw, ax_transpose(delta), ax_view(a+prev,count,ni)) ||
             ax_colsum(gb,delta)) return AX_INVALID;
         if (l>1) {
-            if (ax_matmul(ax_view(d+prev,count,ni),delta,
+            /* Weight gradients consumed this activation block. Reuse it
+               for incoming gradients, then apply the saved slopes in d. */
+            if (ax_matmul(ax_view(a+prev,count,ni),delta,
                           ax_view(s->p+s->off[l],no,ni))) return AX_INVALID;
             for (ptrdiff_t i=prev; i<end; ++i)
-                d[i] *= deriv[i-count*s->size[0]];
+                d[i] *= a[i];
         }
         end = prev;
     }
@@ -217,13 +219,12 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
         }
     }
     ptrdiff_t capacity = rows < batch ? rows : batch;
-    double *deriv = ax_alloc(capacity,total-ni).data;
     a = ax_alloc(capacity,total).data;
     d = ax_alloc(capacity,total).data;
     g = calloc(s->np, sizeof(double));
 
     order = calloc(rows, sizeof(ptrdiff_t));
-    if (!deriv || !a || !d || !g || !order) { status = AX_MEMORY; goto done; }
+    if (!a || !d || !g || !order) { status = AX_MEMORY; goto done; }
     status = axon_prepare(s,opts,reset);
     if (status != AX_OK) goto done;
     s->task = task;
@@ -240,7 +241,7 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
                 memcpy(a+k*ni, X+order[start+k]*ni, ni*sizeof(double));
             ptrdiff_t end = count*(total-no);
             /* The last delta block holds logits until loss evaluation. */
-            double *pred = forward(s,a,count,d+end,deriv);
+            double *pred = forward(s,a,count,d+end,d+count*ni);
             if (!pred) { status = AX_NUMERIC; goto done; }
             for (ptrdiff_t k=0; k<count; ++k) {
                 const double *target = y+order[start+k]*no;
@@ -248,7 +249,7 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
                 loss += loss_and_delta(s, no, out, target, z);
                 if (!isfinite(loss)) { status = AX_NUMERIC; goto done; }
             }
-            status = backward(s,a,d,g,end,count,deriv);
+            status = backward(s,a,d,g,end,count);
             if (status != AX_OK) goto done;
             status = axon_update(s,g,count);
             if (status != AX_OK) goto done;
@@ -261,6 +262,6 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
     }
     *result = loss;
 done:
-    free(deriv); free(a); free(d); free(g); free(order);
+    free(a); free(d); free(g); free(order);
     return status;
 }

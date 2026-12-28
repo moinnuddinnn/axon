@@ -55,9 +55,9 @@ Run `python -m unittest -v test_axon` and `python test.py`. The latter creates m
 
 ## Development priorities
 
-Check gradients numerically, then benchmark batch operations. The current prototype uses double precision and batched training.
+Extend benchmark coverage to more machines and workloads. The current prototype uses double precision and batched training.
 
-## Standalone C17 engine (0.6.0)
+## Standalone C17 engine (0.8.0)
 
 Run `gcc -std=c17 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_native.c -lm -o /tmp/axon-test && /tmp/axon-test`.
 See test_native.c for the complete training lifecycle. Supply dense arrays of doubles in row-major order, including one-hot rows for multiclass targets. Keep the network alive during training and release it with axon_free. Prediction requires a resolved task and a scratch array large enough for all layers. The returned output points into that scratch array.
@@ -66,9 +66,9 @@ Classification uses logits for stable loss evaluation. A numerical error aborts 
 
 ### Matrix operations
 
-Training packs shuffled samples into contiguous layer blocks. For each batch the engine computes X Wᵀ + b, sums bias gradients by column and evaluates Δᵀ X and Δ W using strided matrix views. Transposition swaps strides without copying. The final batch uses its actual row count. Scratch memory for activations and deltas takes min(batch, rows) × (24 × sum(layer widths) − 8 × input width) bytes. Reduce batch size when memory is limited.
+Training packs shuffled samples into contiguous layer blocks. For each batch the engine computes X Wᵀ + b, sums bias gradients by column and evaluates Δᵀ X and Δ W using strided matrix views. Transposition swaps strides without copying. The final batch uses its actual row count. Scratch memory for activations and deltas takes min(batch, rows) × 16 × sum(layer widths) bytes. Reduce batch size when memory is limited.
 
-Run `gcc -std=c17 matrix.c test_matrix.c -o /tmp/axon-matrix && /tmp/axon-matrix` for the matrix checks. These are scalar C kernels with no external BLAS dependency.
+Run `gcc -std=c17 matrix.c test_matrix.c -o /tmp/axon-matrix && /tmp/axon-matrix` for the matrix checks. Contiguous right operands with at least eight columns can use runtime-dispatched AVX2 on x86-64 GCC or Clang. Other paths use portable C. No external BLAS is required.
 
 ## Sequential models
 
@@ -118,3 +118,28 @@ and random state. ANN3 saves these settings, moments, step and RNG. Resume
 at completed epoch boundaries on the same platform with identical data order.
 Mid-epoch progress is not saved. Shuffling now starts from identity each epoch,
 so trajectories can differ from 0.5.0.
+
+## Performance and gradient checks (0.8.0)
+
+```sh
+gcc -std=c17 -O3 benchmark.c matrix.c optimizer.c axon_core.c -lm -o /tmp/bench
+/tmp/bench
+gcc -std=c17 -O3 test_gradients.c matrix.c optimizer.c axon_core.c -lm -o /tmp/grad
+/tmp/grad
+```
+
+For the baseline, copy benchmark.c to a checkout of 0f528f8 and build with
+the same flags. Five alternating pairs on one Linux x86-64 AVX2 host, GCC
+14.2.0, median process CPU milliseconds. Results depend on CPU and workload.
+
+| Workload | 0.7.0 | 0.8.0 |
+|---|---:|---:|
+| 128×128 AB, per product over 80 repetitions | 2.4719 | 0.5108 |
+| 128×128 ABᵀ, same repetitions | 2.1223 | 0.6693 |
+| 128-128-128 regression, 128 samples, batch 32, 12 epochs | 155.826 | 72.792 |
+
+The training example uses 192 KiB for activations and deltas versus 256 KiB
+previously. This is calculated buffer capacity, excluding parameters, gradients,
+optimizer state and other allocations. Hidden slopes share the delta buffer.
+The gradient test compares full-batch SGD against central differences with
+a fixed dropout mask. Add -DAXON_SCALAR to disable explicit AVX2 dispatch.
