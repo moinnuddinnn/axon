@@ -1,5 +1,5 @@
 name: Native tests
-on: [push, pull_request]
+on: [push, pull_request, workflow_call]
 permissions:
   contents: read
 jobs:
@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: gcc -O2 -std=c17 verification/allocations.c axon_core.c matrix.c optimizer.c -lm -Wl,--wrap=calloc,--wrap=free -o /tmp/alloc && /tmp/alloc
       - name: Exercise native code with address, leak and undefined behavior checks
         env:
           ASAN_OPTIONS: detect_leaks=1

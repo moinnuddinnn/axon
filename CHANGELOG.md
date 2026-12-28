@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 (unreleased)
+
+- Verified native outputs and updates against PyTorch in 63 configurations.
+- Added allocator failure checks and gated cross-platform distribution builds.
+
 ## 1.0.0rc1
 
 - Check estimator task and full layer dimensions against the native network on load.

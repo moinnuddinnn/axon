@@ -1,11 +1,20 @@
 name: Distribution
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish 1.0.0 to PyPI and GitHub after all checks pass
+        type: boolean
+        default: false
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['.github/workflows/distribution.yml']
 permissions:
   contents: read
+concurrency: axon-distribution
 jobs:
+  native:
+    uses: ./.github/workflows/tests.yml
   wheels:
     strategy:
       fail-fast: false
@@ -19,7 +28,9 @@ jobs:
           CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"
           CIBW_SKIP: "*-musllinux* *-win32 *-manylinux_i686"
           CIBW_ARCHS: auto64
-          CIBW_TEST_COMMAND: "python -I {project}/test_installed.py"
+          CIBW_TEST_COMMAND: "python -I {project}/test_installed.py && python -m unittest test_axon && python test.py"
+          CIBW_TEST_SOURCES: "test_axon.py test.py"
+
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}
@@ -39,3 +50,52 @@ jobs:
         with:
           name: source
           path: dist/*.tar.gz
+  verify:
+    needs: [native, wheels, source]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          python -m pip install twine
+          python -m twine check --strict dist/*
+          python - <<'PY'
+          from pathlib import Path
+          files = list(Path("dist").iterdir())
+          assert Path("dist/axon_nn-1.0.0.tar.gz") in files
+          for platform in ("manylinux", "macosx", "win_amd64"):
+              for minor in range(11,15):
+                  prefix = f"axon_nn-1.0.0-cp3{minor}-cp3{minor}-"
+                  assert any(p.name.startswith(prefix) and platform in p.name for p in files), (platform, minor)
+          assert len(files) == 13
+          PY
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: verify
+    environment: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum dist/* > SHA256SUMS
+          gh release create v1.0.0 dist/* SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AXON 1.0.0" --generate-notes

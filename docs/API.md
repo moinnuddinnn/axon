@@ -1,4 +1,4 @@
-# AXON 1.0 release candidate Python API
+# AXON 1.0 Python API
 
 Install with Python 3.11–3.14 and a C17 toolchain using `python -m pip install .`.
 For a compatible wheel, install its path directly. No numerical package is needed at runtime.
