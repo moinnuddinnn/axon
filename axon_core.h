@@ -6,7 +6,17 @@
 #define MAXP 50000000
 enum { AUTO = -1, BINARY, MULTI, REGRESSION };
 enum { TANH, RELU, SIGMOID };
+enum { AX_ADAM, AX_SGD, AX_MOMENTUM, AX_NESTEROV, AX_ADAGRAD, AX_RMSPROP, AX_ADAMW };
 typedef struct {
+    int kind, batch;
+    double lr, clip, decay, weight_decay;
+} AxOptions;
+
+typedef struct {
+    AxOptions options;
+    uint64_t step;
+    double *moments; /* first moment followed by squared-gradient accumulator */
+
     int n, act, task;              /* n = number of layers incl. input */
     int activation[MAXL];
     double dropout[MAXL];
@@ -20,10 +30,15 @@ enum { AX_OK, AX_INVALID, AX_MEMORY, AX_STOP, AX_NUMERIC };
 typedef int (*AxonProgress)(int epoch, double loss);
 /* Initialize fresh storage. Release successful initializations with axon_free. */
 int axon_init(Axon *s, const int *sizes, int n, int act, int task, uint64_t seed);
+int axon_prepare(Axon *s, AxOptions opts, int reset);
+int axon_update(Axon *s, double *gradient, ptrdiff_t count);
 void axon_free(Axon *s);
 /* Scratch contains sum(size) doubles. Result aliases its final layer. */
 double *axon_forward(Axon *s, const double *x, double *scratch);
 /* Dense row-major inputs and targets. Callback epoch 0 polls for cancellation. */
+int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows,
+               int epochs, AxOptions opts, int reset, int verbose,
+               AxonProgress poll, double *result);
 int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
                int epochs, double lr, int batch, int verbose,
                AxonProgress poll, double *result);

@@ -169,15 +169,30 @@ fail:
 }
 
 static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
-    static char *keys[] = {"X", "y", "epochs", "lr", "batch", "verbose", NULL};
+    static char *keys[] = {"X", "y", "epochs", "lr", "batch", "verbose",
+                           "optimizer", "clip_norm", "decay", "weight_decay", "reset", NULL};
+    static const char *names[] = {"adam","sgd","momentum","nesterov","adagrad","rmsprop","adamw"};
     PyObject *Xo, *yo, *result = NULL;
-    int epochs = 1000, batch = 32, verbose = 0;
-    double lr = 0.01, loss = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|idip", keys,
-                                     &Xo, &yo, &epochs, &lr, &batch, &verbose))
+    int epochs = 1000, verbose = 0, reset = 0;
+    double loss = 0;
+    const char *name = NULL;
+    AxOptions o = s->core.options;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|idip$sdddp", keys,
+             &Xo,&yo,&epochs,&o.lr,&o.batch,&verbose,&name,&o.clip,&o.decay,&o.weight_decay,&reset))
         return NULL;
-    if (epochs < 1 || batch < 1 || !isfinite(lr) || lr <= 0) {
-        PyErr_SetString(PyExc_ValueError, "epochs, batch and lr must be positive");
+    if (name) {
+        int kind = 0;
+        while (kind <= AX_ADAMW && strcmp(name,names[kind])) ++kind;
+        if (kind > AX_ADAMW) {
+            PyErr_SetString(PyExc_ValueError, "unknown optimizer");
+            return NULL;
+        }
+        if (kind != o.kind && !PyDict_GetItemString(kw,"weight_decay"))
+            o.weight_decay = kind == AX_ADAMW ? .01 : 0;
+        o.kind = kind;
+    }
+    if (epochs < 1) {
+        PyErr_SetString(PyExc_ValueError, "epochs must be positive");
         return NULL;
     }
     int ni = s->core.size[0], no = s->core.size[s->core.n - 1];
@@ -191,7 +206,9 @@ static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
         PyErr_SetString(PyExc_ValueError, "X and y have different lengths");
         goto done;
     }
-    if (!failed(axon_train(&s->core, X, y, rows, epochs, lr, batch, verbose, progress, &loss)))
+    if (failed(axon_train_options(&s->core, X, y, rows, epochs, o, reset, verbose, progress, &loss)))
+        goto done;
+    if (!PyErr_Occurred())
         result = PyFloat_FromDouble(loss);
 done:
     PyMem_Free(X);
@@ -238,11 +255,20 @@ static PyObject *ann_save(ANN *s, PyObject *args) {
     Py_DECREF(path);
     if (!f) return PyErr_SetFromErrno(PyExc_OSError);
     int head[3] = {s->core.n, s->core.act, s->core.task};
-    int ok = fwrite("ANN2", 1, 4, f) == 4 && fwrite(head, sizeof(int), 3, f) == 3
+    AxOptions o = s->core.options;
+    int settings[] = {o.kind, o.batch};
+    double rates[] = {o.lr, o.clip, o.decay, o.weight_decay};
+    uint64_t state[] = {s->core.rng, s->core.step};
+    size_t len = 2*(size_t)s->core.np;
+    int ok = fwrite("ANN3", 1, 4, f) == 4 && fwrite(head, sizeof(int), 3, f) == 3
           && fwrite(s->core.size, sizeof(int), s->core.n, f) == (size_t)s->core.n
           && fwrite(s->core.activation, sizeof(int), head[0], f) == (size_t)head[0]
           && fwrite(s->core.dropout, sizeof(double), head[0], f) == (size_t)head[0]
-          && fwrite(s->core.p, sizeof(double), s->core.np, f) == (size_t)s->core.np;
+          && fwrite(s->core.p, sizeof(double), s->core.np, f) == (size_t)s->core.np
+          && fwrite(settings,sizeof settings,1,f) == 1
+          && fwrite(rates,sizeof rates,1,f) == 1
+          && fwrite(state,sizeof state,1,f) == 1
+          && (!state[1] || fwrite(s->core.moments,sizeof(double),len,f) == len);
     if (fclose(f) || !ok) return PyErr_SetFromErrno(PyExc_OSError);
     Py_RETURN_NONE;
 }
@@ -257,7 +283,7 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
     int head[3];
     ANN *s = (ANN *)ANNType.tp_alloc(&ANNType, 0);
     if (!s) { fclose(f); return NULL; }
-    if (fread(magic, 1, 4, f) != 4 || (memcmp(magic, "ANN1", 4) && memcmp(magic, "ANN2", 4))
+    if (fread(magic, 1, 4, f) != 4 || (memcmp(magic, "ANN1", 4) && memcmp(magic, "ANN2", 4) && memcmp(magic, "ANN3", 4))
         || fread(head, sizeof(int), 3, f) != 3 || head[0] < 2 || head[0] > MAXL
         || head[1] < TANH || head[1] > SIGMOID
         || head[2] < AUTO || head[2] > REGRESSION) goto bad;
@@ -271,7 +297,7 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
         goto fail;
     }
     if (failed(axon_init(&s->core, s->core.size, s->core.n, s->core.act, s->core.task, 1))) goto fail;
-    if (!memcmp(magic, "ANN2", 4)) {
+    if (memcmp(magic, "ANN1", 4)) {
         size_t n = head[0];
         if (fread(s->core.activation,sizeof(int),n,f) != n ||
             fread(s->core.dropout,sizeof(double),n,f) != n) goto bad;
@@ -283,6 +309,24 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
     }
     if (fread(s->core.p, sizeof(double), s->core.np, f) != (size_t)s->core.np) goto bad;
     for (Py_ssize_t i=0; i<s->core.np; ++i) if (!isfinite(s->core.p[i])) goto bad;
+    if (!memcmp(magic,"ANN3",4)) {
+        int settings[2];
+        double rates[4];
+        uint64_t state[2];
+        if (fread(settings,sizeof settings,1,f)!=1 || fread(rates,sizeof rates,1,f)!=1 ||
+            fread(state,sizeof state,1,f)!=1 || !state[0] || state[1]==UINT64_MAX) goto bad;
+        AxOptions o = {settings[0],settings[1],rates[0],rates[1],rates[2],rates[3]};
+        if (failed(axon_prepare(&s->core,o,1))) goto fail;
+        s->core.rng = state[0];
+        s->core.step = state[1];
+        if (state[1]) {
+            size_t len = 2*(size_t)s->core.np;
+            double *m = s->core.moments;
+            if (fread(m,sizeof(double),len,f)!=len) goto bad;
+            for (size_t i=0; i<len; ++i)
+                if (!isfinite(m[i]) || (i>=len/2 && m[i]<0)) goto bad;
+        }
+    }
     if (fgetc(f) != EOF || ferror(f)) goto bad;
     fclose(f);
     return (PyObject *)s;
@@ -296,7 +340,7 @@ fail:
 
 static PyMethodDef methods[] = {
     {"train", (PyCFunction)(void (*)(void))ann_train, METH_VARARGS | METH_KEYWORDS,
-     "train(X, y, epochs=1000, lr=0.01, batch=32, verbose=False) -> final loss"},
+     "train(X, y, epochs=1000, lr=0.01, batch=32, verbose=False, *, optimizer, clip_norm, decay, weight_decay, reset) -> final loss"},
     {"predict", (PyCFunction)ann_predict, METH_O, "predict(X) -> list"},
     {"save", (PyCFunction)ann_save, METH_VARARGS, "save(path)"},
     {NULL, NULL, 0, NULL}

@@ -12,6 +12,8 @@ static double rnd(Axon *s) {        /* xorshift, uniform in [0,1) */
 }
 
 void axon_free(Axon *s) {
+    free(s->moments);
+    s->moments = NULL;
     free(s->p);
     s->p = NULL;
 }
@@ -20,6 +22,9 @@ int axon_init(Axon *s, const int *sizes, int n, int a, int task, uint64_t seed) 
     if (!s || !sizes || n < 2 || n > MAXL || a < TANH || a > SIGMOID ||
         task < AUTO || task > REGRESSION || (task == MULTI && sizes[n-1] < 2) ||
         (task == BINARY && sizes[n-1] != 1)) return AX_INVALID;
+    s->options = (AxOptions){AX_ADAM,32,0.01,0,0,0};
+    s->step = 0;
+    s->moments = NULL;
     s->n = n;
     s->act = a;
     s->task = task;
@@ -171,12 +176,25 @@ static double loss_and_delta(const Axon *s, int no, const double *out,
 int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
                int epochs, double lr, int batch, int verbose,
                AxonProgress poll, double *result) {
+    if (!s) return AX_INVALID;
+    AxOptions opts = s->options;
+    opts.lr = lr;
+    opts.batch = batch;
+    return axon_train_options(s,X,y,rows,epochs,opts,0,verbose,poll,result);
+}
+
+int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows,
+               int epochs, AxOptions opts, int reset, int verbose,
+               AxonProgress poll, double *result) {
+    int batch = opts.batch;
+    double lr = opts.lr;
+
     if (!s || !s->p || !X || !y || !result || rows <= 0 || epochs < 1 ||
         batch < 1 || !isfinite(lr) || lr <= 0) return AX_INVALID;
     int status = AX_OK;
     double loss = 0;
     ptrdiff_t total = 0, *order = NULL;
-    double *a, *d, *g, *m, *v;
+    double *a, *d, *g;
     int ni = s->size[0], no = s->size[s->n - 1];
     for (int l = 0; l < s->n; l++) total += s->size[l];
     if (rows > PTRDIFF_MAX / ni || rows > PTRDIFF_MAX / no) return AX_INVALID;
@@ -203,15 +221,14 @@ int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
     a = ax_alloc(capacity,total).data;
     d = ax_alloc(capacity,total).data;
     g = calloc(s->np, sizeof(double));
-    m = calloc(s->np, sizeof(double));
-    v = calloc(s->np, sizeof(double));
-    order = calloc(rows, sizeof(ptrdiff_t));
-    if (!deriv || !a || !d || !g || !m || !v || !order) { status = AX_MEMORY; goto done; }
-    s->task = task;
-    for (ptrdiff_t i = 0; i < rows; i++) order[i] = i;
 
-    double b1 = 1, b2 = 1;
+    order = calloc(rows, sizeof(ptrdiff_t));
+    if (!deriv || !a || !d || !g || !order) { status = AX_MEMORY; goto done; }
+    status = axon_prepare(s,opts,reset);
+    if (status != AX_OK) goto done;
+    s->task = task;
     for (int e = 0; e < epochs; e++) {
+        for (ptrdiff_t i = 0; i < rows; i++) order[i] = i;
         for (ptrdiff_t i = rows - 1; i > 0; i--) {   /* shuffle */
             ptrdiff_t j = (ptrdiff_t)(rnd(s) * (i + 1)), tmp = order[i];
             order[i] = order[j]; order[j] = tmp;
@@ -233,16 +250,8 @@ int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
             }
             status = backward(s,a,d,g,end,count,deriv);
             if (status != AX_OK) goto done;
-            b1 *= 0.9; b2 *= 0.999;               /* Adam */
-            for (ptrdiff_t k = 0; k < s->np; k++) {
-                double gr = g[k] / count;
-                m[k] = 0.9 * m[k] + 0.1 * gr;
-                v[k] = 0.999 * v[k] + 0.001 * gr * gr;
-                double next = s->p[k] - lr * (m[k] / (1 - b1)) / (sqrt(v[k] / (1 - b2)) + 1e-8);
-                if (!isfinite(next) || !isfinite(v[k])) { status = AX_NUMERIC; goto done; }
-                g[k] = next;
-            }
-            memcpy(s->p, g, s->np * sizeof(double));
+            status = axon_update(s,g,count);
+            if (status != AX_OK) goto done;
             if (poll && poll(0, 0)) { status = AX_STOP; goto done; }
         }
         loss /= rows;
@@ -252,6 +261,6 @@ int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
     }
     *result = loss;
 done:
-    free(deriv); free(a); free(d); free(g); free(m); free(v); free(order);
+    free(deriv); free(a); free(d); free(g); free(order);
     return status;
 }

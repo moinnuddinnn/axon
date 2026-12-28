@@ -16,7 +16,7 @@ print(net.predict(X))
 
 Widths include input and output. Choose binary (one output), multiclass (at least two), or regression. Auto infers from labels on first training and can misinterpret soft labels. Hidden activations include tanh, relu and sigmoid. Classification predictions are probabilities. Training returns average loss during the last epoch, before each batch update.
 
-Use `net.save("model.bin")` and `axon.load("model.bin")` for same-platform inference. Adam resets on every train call. The original ann import remains available.
+Use `net.save("model.bin")` and `axon.load("model.bin")` for same-platform inference. Optimizer state persists across training calls. The original ann import remains available.
 
 ## Verification
 
@@ -24,11 +24,11 @@ Run `python -m unittest -v test_axon` and `python test.py`. The latter creates m
 
 ## Development priorities
 
-Check gradients numerically, persist optimizer state, then benchmark batch operations. The current prototype uses double precision and batched training.
+Check gradients numerically, then benchmark batch operations. The current prototype uses double precision and batched training.
 
-## Standalone C17 engine (0.5.0)
+## Standalone C17 engine (0.6.0)
 
-Run `gcc -std=c17 -Wall -Wextra -Werror axon_core.c matrix.c test_native.c -lm -o /tmp/axon-test && /tmp/axon-test`.
+Run `gcc -std=c17 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_native.c -lm -o /tmp/axon-test && /tmp/axon-test`.
 See test_native.c for the complete training lifecycle. Supply dense arrays of doubles in row-major order, including one-hot rows for multiclass targets. Keep the network alive during training and release it with axon_free. Prediction requires a resolved task and a scratch array large enough for all layers. The returned output points into that scratch array.
 
 Classification uses logits for stable loss evaluation. A numerical error aborts the current batch before its weights are applied. Earlier batches remain applied. The Python extension handles input conversion, checkpoint I/O and interrupt polling.
@@ -59,6 +59,31 @@ uniform otherwise. Both can be chosen explicitly with he_uniform or xavier_unifo
 
 The output selects the loss automatically. A linear output uses mse, a single
 sigmoid uses binary_cross_entropy and softmax uses cross_entropy. An explicit
-loss validates this pairing. New ANN2 checkpoints preserve hidden activations
-and dropout rates. This version reads ANN1 files. Earlier versions cannot read
-ANN2. Loading restores weights but does not resume RNG or optimizer state.
+loss validates this pairing. ANN3 checkpoints preserve hidden activations
+and dropout rates. This version reads ANN1 and ANN2 files. Earlier versions cannot read
+ANN3. Legacy files restore weights with fresh optimizer state.
+
+## Stateful optimization (0.6.0)
+
+```python
+net.train(X, y, epochs=10, optimizer="adamw", lr=.002, batch=16,
+          weight_decay=.01, clip_norm=1.0, decay=.001)
+net.save("resume.bin")
+net = axon.load("resume.bin")
+net.train(X, y, epochs=5)
+```
+
+Choose adam (default), adamw, sgd, momentum, nesterov, adagrad or rmsprop.
+Momentum uses 0.9, RMSProp uses 0.99 and Adam variants use 0.9/0.999.
+AdamW applies decoupled weight decay to all parameters including biases
+(default 0.01). Only AdamW accepts nonzero weight_decay. clip_norm limits
+the global L2 norm of the batch-mean gradient. The learning rate at update
+t is lr / (1 + decay * t), starting at t=0. Both controls default to zero
+(disabled). Each optimizer reserves two doubles per parameter for state.
+
+Omitted settings persist except epochs and verbose. Changing optimizer or
+passing reset=True clears moments and the schedule counter, preserving weights
+and random state. ANN3 saves these settings, moments, step and RNG. Resume
+at completed epoch boundaries on the same platform with identical data order.
+Mid-epoch progress is not saved. Shuffling now starts from identity each epoch,
+so trajectories can differ from 0.5.0.
