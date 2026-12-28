@@ -45,3 +45,53 @@ class NetworkTests(unittest.TestCase):
         with self.assertRaises(FloatingPointError):
             model.train([[0]], [1e300], epochs=1)
         self.assertEqual(model.predict([[0]]), [0.0])
+
+
+class SequentialTests(unittest.TestCase):
+    def test_dropout(self):
+        import tempfile
+        from pathlib import Path
+        X = [[0,0],[0,1],[1,0],[1,1]]
+        y = [0,1,1,0]
+
+        def make(rate):
+            return axon.Sequential([
+                axon.Dense(2,16,"relu"), axon.Dropout(rate),
+                axon.Dense(16,8,"tanh"), axon.Dense(8,1,"sigmoid")],
+                loss="binary_cross_entropy")
+
+        a, b, plain = make(.2), make(.2), make(0)
+        self.assertEqual(a.predict(X), plain.predict(X))
+        for model in (a,b,plain):
+            model.train(X,y,epochs=500,batch=3)
+        pred = a.predict(X)
+        self.assertEqual(pred, b.predict(X))
+        self.assertNotEqual(pred, plain.predict(X))
+        self.assertEqual([round(p) for p in pred], y)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "network.bin"
+            a.save(path)
+            self.assertEqual(axon.load(path).predict(X), pred)
+
+    def test_heads(self):
+        for head, width, y in [("linear",1,[1.2]), ("softmax",3,[2])]:
+            net = axon.Sequential([axon.Dense(2,3,"sigmoid"),
+                                   axon.Dense(3,width,head)])
+            self.assertGreaterEqual(net.train([[1,0]],y,epochs=2), 0)
+
+    def test_configuration(self):
+        D = axon.Dense
+        for layers in ([], [axon.Dropout(.2), D(2,1)], [D(2,3,"relu"), D(2,1)],
+                       [D(2,3,"relu"),axon.Dropout(.5)], [D(2,1,"softmax")]):
+            with self.assertRaises(ValueError):
+                axon.Sequential(layers)
+        with self.assertRaises(ValueError):
+            axon.Sequential([D(2,1)], loss="cross_entropy")
+        with self.assertRaises(ValueError):
+            axon.Dropout(1)
+
+    def test_initializers(self):
+        def pred(init):
+            return axon.Sequential([axon.Dense(2,1,init=init)]).predict([[1,1]])
+        self.assertEqual(pred("auto"),pred("xavier_uniform"))
+        self.assertNotEqual(pred("he_uniform"),pred("xavier_uniform"))

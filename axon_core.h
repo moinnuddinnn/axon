@@ -8,6 +8,8 @@ enum { AUTO = -1, BINARY, MULTI, REGRESSION };
 enum { TANH, RELU, SIGMOID };
 typedef struct {
     int n, act, task;              /* n = number of layers incl. input */
+    int activation[MAXL];
+    double dropout[MAXL];
     int size[MAXL];
     ptrdiff_t off[MAXL], np;      /* parameter offsets and count */
     double *p;                     /* all weights and biases */
@@ -25,3 +27,4 @@ double *axon_forward(Axon *s, const double *x, double *scratch);
 int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
                int epochs, double lr, int batch, int verbose,
                AxonProgress poll, double *result);
+void axon_initialize_weights(Axon *s, const int *he);

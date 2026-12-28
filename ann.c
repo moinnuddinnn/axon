@@ -38,12 +38,12 @@ static int lookup(const char *v, const char **names) {
 }
 
 static PyObject *ann_new(PyTypeObject *type, PyObject *args, PyObject *kw) {
-    static char *keys[] = {"layers", "activation", "task", "seed", NULL};
-    PyObject *layers, *seq;
+    static char *keys[] = {"layers", "activation", "task", "seed", "_config", NULL};
+    PyObject *layers, *seq, *config = NULL;
     const char *act = "tanh", *task = "auto";
     unsigned long long seed = 42;
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|ssK", keys,
-                                     &layers, &act, &task, &seed))
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|ssKO", keys,
+                                     &layers, &act, &task, &seed, &config))
         return NULL;
     int a = lookup(act, ACTS), t = lookup(task, TASKS);
     if (a < 0 || (t < 0 && strcmp(task, "auto"))) {
@@ -70,6 +70,29 @@ static PyObject *ann_new(PyTypeObject *type, PyObject *args, PyObject *kw) {
         s->core.size[i] = (int)v;
     }
     if (failed(axon_init(&s->core, s->core.size, n, a, t, seed))) goto fail;
+    if (config) {
+        int he[MAXL] = {0};
+        if (!PyTuple_Check(config) || PyTuple_GET_SIZE(config) != n-1) {
+            PyErr_SetString(PyExc_ValueError, "expected one configuration per dense layer");
+            goto fail;
+        }
+        for (int l=1; l<n; ++l) {
+            int act_id;
+            double rate;
+            if (!PyArg_ParseTuple(PyTuple_GET_ITEM(config,l-1), "idi",
+                                  &act_id, &rate, &he[l])) goto fail;
+            if (act_id < TANH || act_id > SIGMOID || !(rate >= 0 && rate < 1) ||
+                (l == n-1 && rate != 0)) {
+                PyErr_SetString(PyExc_ValueError, "invalid layer configuration");
+                goto fail;
+            }
+            s->core.activation[l] = act_id;
+            s->core.dropout[l] = rate;
+        }
+        s->core.rng = seed * 2654435761ULL + 0x9E3779B97F4A7C15ULL;
+        if (!s->core.rng) s->core.rng = 1;
+        axon_initialize_weights(&s->core, he);
+    }
     Py_DECREF(seq);
     return (PyObject *)s;
 fail:
@@ -215,8 +238,10 @@ static PyObject *ann_save(ANN *s, PyObject *args) {
     Py_DECREF(path);
     if (!f) return PyErr_SetFromErrno(PyExc_OSError);
     int head[3] = {s->core.n, s->core.act, s->core.task};
-    int ok = fwrite("ANN1", 1, 4, f) == 4 && fwrite(head, sizeof(int), 3, f) == 3
+    int ok = fwrite("ANN2", 1, 4, f) == 4 && fwrite(head, sizeof(int), 3, f) == 3
           && fwrite(s->core.size, sizeof(int), s->core.n, f) == (size_t)s->core.n
+          && fwrite(s->core.activation, sizeof(int), head[0], f) == (size_t)head[0]
+          && fwrite(s->core.dropout, sizeof(double), head[0], f) == (size_t)head[0]
           && fwrite(s->core.p, sizeof(double), s->core.np, f) == (size_t)s->core.np;
     if (fclose(f) || !ok) return PyErr_SetFromErrno(PyExc_OSError);
     Py_RETURN_NONE;
@@ -232,7 +257,7 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
     int head[3];
     ANN *s = (ANN *)ANNType.tp_alloc(&ANNType, 0);
     if (!s) { fclose(f); return NULL; }
-    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "ANN1", 4)
+    if (fread(magic, 1, 4, f) != 4 || (memcmp(magic, "ANN1", 4) && memcmp(magic, "ANN2", 4))
         || fread(head, sizeof(int), 3, f) != 3 || head[0] < 2 || head[0] > MAXL
         || head[1] < TANH || head[1] > SIGMOID
         || head[2] < AUTO || head[2] > REGRESSION) goto bad;
@@ -246,6 +271,16 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
         goto fail;
     }
     if (failed(axon_init(&s->core, s->core.size, s->core.n, s->core.act, s->core.task, 1))) goto fail;
+    if (!memcmp(magic, "ANN2", 4)) {
+        size_t n = head[0];
+        if (fread(s->core.activation,sizeof(int),n,f) != n ||
+            fread(s->core.dropout,sizeof(double),n,f) != n) goto bad;
+        for (size_t l=0; l<n; ++l) {
+            double rate = s->core.dropout[l];
+            if (s->core.activation[l] < TANH || s->core.activation[l] > SIGMOID ||
+                !(rate >= 0 && rate < 1) || (l == n-1 && rate != 0)) goto bad;
+        }
+    }
     if (fread(s->core.p, sizeof(double), s->core.np, f) != (size_t)s->core.np) goto bad;
     for (Py_ssize_t i=0; i<s->core.np; ++i) if (!isfinite(s->core.p[i])) goto bad;
     if (fgetc(f) != EOF || ferror(f)) goto bad;
