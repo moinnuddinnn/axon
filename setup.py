@@ -1,8 +1,17 @@
 import sys
+from pathlib import Path
 from setuptools import setup, Extension
 
+readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+
 libs = [] if sys.platform == "win32" else ["m"]
-setup(name="axon-nn", version="1.0.0", license="MIT", description="Dense neural networks in C with a Python interface", python_requires=">=3.11",
-      long_description=open("README.md", encoding="utf-8").read(), long_description_content_type="text/markdown",
+setup(name="axon-nn", version="1.0.0", license="MIT", description="Train dense neural networks on the CPU with Python and a C17 engine", python_requires=">=3.11",
+      long_description=readme, long_description_content_type="text/markdown",
+      keywords="neural networks, machine learning, classification, regression, C17",
+      project_urls={
+          "Documentation": "https://github.com/moinnuddinnn/axon/blob/main/docs/API.md",
+          "Issues": "https://github.com/moinnuddinnn/axon/issues",
+          "Changelog": "https://github.com/moinnuddinnn/axon/blob/main/CHANGELOG.md",
+      },
       url="https://github.com/moinnuddinnn/axon", py_modules=["axon", "_axon_data"],
       ext_modules=[Extension("ann", ["ann.c", "axon_core.c", "matrix.c", "optimizer.c"], libraries=libs, extra_compile_args=["/std:c17"] if sys.platform=="win32" else ["-std=c17"])])
