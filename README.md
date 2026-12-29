@@ -1,32 +1,51 @@
 # AXON
 
-Train fully connected neural networks on a CPU with a C17 engine and a
-Python interface. AXON accepts lists or CSV data and has no required
-third-party Python runtime packages.
+[![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
+[![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/moinnuddinnn/axon/blob/main/LICENSE)
 
-[Run verification in Colab](https://colab.research.google.com/github/moinnuddinnn/axon/blob/main/notebooks/verification.ipynb) · [Numerical verification and results](verification/README.md)
+Train a fully connected neural network with one Python import. AXON runs
+forward passes, backpropagation and optimizer updates on the CPU in C17.
+It takes Python lists or CSV files and requires no third-party Python packages at runtime.
 
-**1.0.0 release preparation · MIT · Source installation**
+[API guide](https://github.com/moinnuddinnn/axon/blob/main/docs/API.md) · [Examples](https://github.com/moinnuddinnn/axon/tree/main/examples) · [Verification in Colab](https://colab.research.google.com/github/moinnuddinnn/axon/blob/main/notebooks/verification.ipynb) · [Benchmarks](https://github.com/moinnuddinnn/axon/blob/main/docs/benchmark.md) · [Releases](https://github.com/moinnuddinnn/axon/releases)
 
-[API](docs/API.md) · [Benchmarks](docs/benchmark.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
-
-## Install on Linux or macOS
-
-Use CPython 3.11–3.14 with development headers and a C17 compiler.
-Use a fresh environment because other distributions may share the
-`axon` and `ann` import names. The distribution name is `axon-nn`.
+## Install
 
 ```sh
-git clone https://github.com/moinnuddinnn/axon.git
-cd axon
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install .
+python -m pip install axon-nn
 ```
 
-## Five-line CSV example
+Install **`axon-nn`** and import **`axon`**. Use a fresh virtual environment
+to avoid conflicts with other packages named `axon` or `ann`.
+Version 1.0.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
+Windows x86-64 and macOS Apple silicon.
 
-After installing from source, run this from the repository root with the included synthetic data.
+## Learn XOR in five lines
+
+XOR returns 1 when the inputs differ. Run this example immediately after installation.
+
+```python
+import axon
+X, y = [[0,0], [0,1], [1,0], [1,1]], [0,1,1,0]
+net = axon.ANN([2, 8, 1], task="binary")
+net.train(X, y, epochs=1000, lr=0.05)
+print([int(p >= 0.5) for p in net.predict(X)])  # [0, 1, 1, 0]
+```
+
+The network has two inputs, eight hidden units and one output. The last
+line converts probabilities to labels. This example checks that the network
+can fit four training points. For a held-out evaluation, try the CSV example below.
+
+| Start with | Use it for |
+| --- | --- |
+| `Classifier` or `Regressor` | Split tabular data, fit preprocessing on training rows and evaluate predictions |
+| `Sequential` | Configure dense layers, activations and dropout individually |
+| `ANN` | Specify layer widths and train directly on arrays of values |
+
+## Classify CSV rows in five lines
+
+From a checkout of the [repository](https://github.com/moinnuddinnn/axon), use the included [sample CSV](https://github.com/moinnuddinnn/axon/blob/main/examples/points.csv) or substitute your own file and target column.
 
 ```python
 import axon as ax
@@ -53,33 +72,40 @@ use training rows only. Entirely missing training columns raise ValueError.
 Classification precision, recall and F1 are macro averages with undefined
 terms scored zero. Confusion matrix rows are actual labels and columns are
 predictions. Regression reports MSE, MAE, RMSE and R² (None for constant
-targets). Use model.save("model.axon") and ax.load("model.axon") to preserve the fitted transform and labels. See [API](docs/API.md) and [benchmarks](docs/benchmark.md).
+targets). Use model.save("model.axon") and ax.load("model.axon") to preserve the fitted transform and labels. See [API](https://github.com/moinnuddinnn/axon/blob/main/docs/API.md) and [benchmarks](https://github.com/moinnuddinnn/axon/blob/main/docs/benchmark.md).
 
 ## Native network interface
 
-Use this lower-level API to specify all widths explicitly and resume training.
-
-```python
-import axon
-X, y = [[0,0], [0,1], [1,0], [1,1]], [0,1,1,0]
-net = axon.ANN([2, 8, 1], task="binary")
-net.train(X, y, epochs=1000, lr=0.05)
-print(net.predict(X))
-```
-
-Widths include input and output. Choose binary (one output), multiclass (at least two), or regression. Auto infers from labels on first training and can misinterpret soft labels. Hidden activations include tanh, relu and sigmoid. Classification predictions are probabilities. Training returns average loss during the last epoch, before each batch update.
+Use `net.predict(X)` for probabilities before thresholding in the XOR example. Widths include input and output. Choose binary (one output), multiclass (at least two), or regression. Auto infers from labels on first training and can misinterpret soft labels. Hidden activations include tanh, relu and sigmoid. Classification predictions are probabilities. Training returns average loss during the last epoch, before each batch update.
 
 Use `net.save("model.bin")` and `axon.load("model.bin")` for same-platform inference. Optimizer state persists across training calls. The original ann import remains available.
 
 ## Verification
 
+The [numerical verification report](https://github.com/moinnuddinnn/axon/blob/main/verification/README.md) compares the
+1.0.0 release candidate with PyTorch using identical initial parameters.
+All 44,037 scalar comparisons passed across 63 configurations, including
+checks of gradients and parameter updates. The report describes which paths were tested.
+
+## Build from source on Linux or macOS
+
+Install a C17 compiler and CPython development headers first.
+
+```sh
+git clone https://github.com/moinnuddinnn/axon.git
+cd axon
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+```
+
 Run `python -m unittest -v test_axon` and `python test.py`. The integration examples measure training fit only. Run python -I test_installed.py to check the installed package.
 
 ## Development priorities
 
-Extend benchmark coverage to more machines and workloads. The current prototype uses double precision and batched training.
+Extend benchmark coverage to more machines and workloads. AXON uses double precision and batched training.
 
-## Standalone C17 engine (0.8.0)
+## Standalone C17 engine
 
 Run `gcc -std=c17 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_native.c -lm -o /tmp/axon-test && /tmp/axon-test`.
 See test_native.c for the complete training lifecycle. Supply dense arrays of doubles in row-major order, including one-hot rows for multiclass targets. Keep the network alive during training and release it with axon_free. Prediction requires a resolved task and a scratch array large enough for all layers. The returned output points into that scratch array.
@@ -116,7 +142,7 @@ loss validates this pairing. ANN3 checkpoints preserve hidden activations
 and dropout rates. This version reads ANN1 and ANN2 files. Earlier versions cannot read
 ANN3. Legacy files restore weights with fresh optimizer state.
 
-## Stateful optimization (0.6.0)
+## Stateful optimization
 
 ```python
 net.train(X, y, epochs=10, optimizer="adamw", lr=.002, batch=16,
@@ -141,7 +167,7 @@ at completed epoch boundaries on the same platform with identical data order.
 Mid-epoch progress is not saved. Shuffling now starts from identity each epoch,
 so trajectories can differ from 0.5.0.
 
-## Performance and gradient checks (0.8.0)
+## Performance and gradient checks
 
 ```sh
 gcc -std=c17 -O3 benchmark.c matrix.c optimizer.c axon_core.c -lm -o /tmp/bench
@@ -165,3 +191,7 @@ previously. This is calculated buffer capacity, excluding parameters, gradients,
 optimizer state and other allocations. Hidden slopes share the delta buffer.
 The gradient test compares full-batch SGD against central differences with
 a fixed dropout mask. Add -DAXON_SCALAR to disable explicit AVX2 dispatch.
+
+## Project links
+
+[Changelog](https://github.com/moinnuddinnn/axon/blob/main/CHANGELOG.md) · [Contributing](https://github.com/moinnuddinnn/axon/blob/main/CONTRIBUTING.md) · [Security](https://github.com/moinnuddinnn/axon/blob/main/SECURITY.md) · [MIT license](https://github.com/moinnuddinnn/axon/blob/main/LICENSE)
