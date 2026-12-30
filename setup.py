@@ -5,7 +5,7 @@ from setuptools import setup, Extension
 readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
 
 libs = [] if sys.platform == "win32" else ["m"]
-setup(name="axon-nn", version="1.0.0", license="MIT", description="Train dense neural networks on the CPU with Python and a C17 engine", python_requires=">=3.11",
+setup(name="axon-nn", version="1.1.0.dev0", license="MIT", description="Train dense neural networks on the CPU with Python and a C17 engine", python_requires=">=3.11",
       long_description=readme, long_description_content_type="text/markdown",
       keywords="neural networks, machine learning, classification, regression, C17",
       project_urls={

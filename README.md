@@ -43,6 +43,24 @@ can fit four training points. For a held-out evaluation, try the CSV example bel
 | `Sequential` | Configure dense layers, activations and dropout individually |
 | `ANN` | Specify layer widths and train directly on arrays of values |
 
+## Try the two rings project (development version)
+
+Can a network tell which ring a point belongs to using only its x and y coordinates?
+The [example](https://github.com/moinnuddinnn/axon/blob/main/examples/rings.py)
+generates 600 noisy points and learns a curved decision boundary.
+It uses early stopping from the development branch. In a fresh environment, run from the repository root:
+
+```sh
+python -m pip install .
+python examples/rings.py
+```
+
+Open `rings.svg` in your browser. In the sample run, AXON restored epoch 50
+after 65 epochs and classified 116 of 120 test points correctly. Try changing
+the noise level or hidden widths and compare validation loss before testing.
+
+![Two rings with test predictions](https://raw.githubusercontent.com/moinnuddinnn/axon/main/examples/rings.svg)
+
 ## Classify CSV rows in five lines
 
 From a checkout of the [repository](https://github.com/moinnuddinnn/axon), use the included [sample CSV](https://github.com/moinnuddinnn/axon/blob/main/examples/points.csv) or substitute your own file and target column.

@@ -247,3 +247,49 @@ class ArchiveTests(unittest.TestCase):
                     z.writestr("metadata.json",json.dumps({**meta,**change}))
                 with self.assertRaises(ValueError):
                     axon.load(path)
+
+
+class MonitoringTests(unittest.TestCase):
+    def test_tracking_preserves_training(self):
+        X = [[i, i%4] for i in range(60)]
+        for estimator, labels in [(axon.Classifier, [i%2 for i in range(60)]),
+                                  (axon.Classifier, [i%3 for i in range(60)]),
+                                  (axon.Regressor, list(range(60)))]:
+            data = axon.Dataset(X, labels)
+            plain = estimator([4]).fit(data, epochs=6, batch=8, reset=True)
+            tracked = estimator([4]).fit(data, epochs=6, batch=8, reset=True, history=True)
+            self.assertEqual(plain._outputs(X), tracked._outputs(X))
+            self.assertEqual(plain.loss_, tracked.loss_)
+            self.assertEqual(len(tracked.history_), 6)
+            self.assertEqual(plain.history_, [])
+            self.assertIsNotNone(tracked.best_epoch_)
+            if estimator == axon.Regressor:
+                self.assertAlmostEqual(tracked.history_[-1]["val_loss"],
+                                       tracked.evaluate("validation")["mse"])
+
+    def test_restore_and_callback(self):
+        data = axon.Dataset([[i] for i in range(100)], [i%2 for i in range(100)])
+        epochs = []
+        def observe(record):
+            epochs.append(record.pop("epoch"))
+        model = axon.Classifier([3]).fit(data, epochs=30, patience=2,
+                                        min_delta=100, callbacks=[observe])
+        self.assertEqual(epochs, [1, 2, 3])
+        best = min(model.history_, key=lambda row: row["val_loss"])
+        self.assertEqual(model.best_epoch_, best["epoch"])
+        ref = axon.Classifier([3]).fit(data, epochs=model.best_epoch_)
+        self.assertEqual(model.predict_proba(data.X), ref.predict_proba(data.X))
+        self.assertEqual(model.loss_, ref.loss_)
+        self.assertEqual(model.summary()["parameters"], 10)
+
+    def test_no_validation(self):
+        data = axon.Dataset([[i] for i in range(20)], list(range(20)), validation_size=0)
+        model = axon.Regressor()
+        with self.assertRaises(RuntimeError):
+            model.summary()
+        for opts in [dict(patience=0), dict(patience=1), dict(min_delta=-1)]:
+            with self.assertRaises(ValueError):
+                model.fit(data, **opts)
+        model.fit(data, epochs=2, history=True)
+        self.assertIsNone(model.history_[0]["val_loss"])
+        self.assertIsNone(model.best_epoch_)

@@ -118,10 +118,61 @@ class _Column:
         return cls(mean, 0, 1)
 
 
+def _validation_loss(task, predictions, targets):
+    if task == "regression":
+        return _number(statistics.fmean((p-y)**2 for p, y in zip(predictions, targets)))
+    def probability(p, y):
+        if task == "multiclass":
+            return p[y]
+        return p if y else 1-p
+    return statistics.fmean(-math.log(max(probability(p, y), 1e-15))
+                            for p, y in zip(predictions, targets))
+
+
+def _monitor(net, X, y, vx, vy, task, patience, delta, callbacks, options):
+    from contextlib import nullcontext
+    epochs = options.pop("epochs", 1000)
+    if type(epochs) is not int or epochs < 1:
+        raise ValueError("epochs must be a positive integer")
+    verbose = options.pop("verbose", False)
+    records = []
+    best = reference = math.inf
+    best_epoch = None
+    stale = 0
+    with (tempfile.TemporaryDirectory() if patience else nullcontext()) as folder:
+        for epoch in range(1, epochs+1):
+            loss = net.train(X, y, epochs=1, **options)
+            options.pop("reset", None)
+            val = _validation_loss(task, net.predict(vx), vy) if vx else None
+            record = dict(epoch=epoch, loss=loss, val_loss=val)
+            records.append(record)
+            if val is not None and val < best:
+                best, best_epoch, best_loss = val, epoch, loss
+                if patience:
+                    checkpoint = Path(folder) / "best.bin"
+                    net.save(checkpoint)
+            if verbose:
+                print(f"epoch {epoch}  loss {loss:.6f}")
+            for callback in callbacks:
+                callback(record.copy())
+            if patience:
+                if val < reference - delta:
+                    reference, stale = val, 0
+                else:
+                    stale += 1
+                if stale >= patience:
+                    break
+        if patience:
+            net, loss = _native_load(checkpoint), best_loss
+    return net, loss, records, best_epoch
+
+
 class _Estimator:
     def __init__(self, layers=(32,), *, activation="tanh", seed=42):
         self.layers, self.activation, self.seed = tuple(layers), activation, seed
         self._net = None
+        self.history_ = []
+        self.best_epoch_ = None
 
     @staticmethod
     def _transform(X, columns, missing):
@@ -136,7 +187,24 @@ class _Estimator:
                            for c, v in zip(columns, values)])
         return result
 
-    def fit(self, data, **training):
+    def summary(self):
+        """Return the fitted network layout and trainable parameter count."""
+        self._check()
+        widths, task = self._net._layout()
+        return dict(task=task, widths=widths,
+                    parameters=sum((a+1)*b for a, b in zip(widths, widths[1:])))
+
+    def fit(self, data, *, history=False, patience=None, min_delta=0.,
+            callbacks=(), **training):
+        """Fit a fresh estimator, optionally monitoring validation loss."""
+        callbacks = tuple(callbacks)
+        if any(not callable(cb) for cb in callbacks):
+            raise TypeError("callbacks must be callable")
+        if patience is not None and (type(patience) is not int or patience < 1):
+            raise ValueError("patience must be a positive integer")
+        min_delta = _number(min_delta)
+        if min_delta < 0 or (min_delta and patience is None):
+            raise ValueError("min_delta requires patience and must be nonnegative")
         parts = data.split(stratify=self._classification)
         train = parts["train"]
         rows = [data.X[i] for i in train]
@@ -157,7 +225,18 @@ class _Estimator:
             y = [targets[i] for i in train]
         net = ANN([len(columns), *self.layers, width], activation=self.activation,
                   task=task, seed=self.seed)
-        loss = net.train(X, y, **training)
+        records, best_epoch = [], None
+        if history or callbacks or patience is not None:
+            ids = parts["validation"]
+            if patience is not None and not ids:
+                raise ValueError("early stopping requires validation rows")
+            vx = self._transform([data.X[i] for i in ids], columns, data.missing)
+            vy = [codes[data.y[i]] if classes else targets[i] for i in ids]
+            net, loss, records, best_epoch = _monitor(
+                net, X, y, vx, vy, task, patience, min_delta, callbacks, training)
+        else:
+            loss = net.train(X, y, **training)
+        self.history_, self.best_epoch_ = records, best_epoch
         self._net, self._columns, self._data = net, columns, data
         self._missing = data.missing
         self.classes_, self.loss_, self.splits_ = classes, loss, parts

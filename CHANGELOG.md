@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.1.0 (unreleased)
+
+- Added optional estimator history, callbacks, validation early stopping and fitted summaries.
+- Added a two-ring classification demo with an SVG decision map.
+
+## 1.0.0
 
 - Verified native outputs and updates against PyTorch in 63 configurations.
 - Added allocator failure checks and gated cross-platform distribution builds.

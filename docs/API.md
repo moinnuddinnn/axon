@@ -1,4 +1,4 @@
-# AXON 1.0 Python API
+# AXON Python API
 
 Install with Python 3.11–3.14 and a C17 toolchain using `python -m pip install .`.
 For a compatible wheel, install its path directly. No numerical package is needed at runtime.
@@ -55,3 +55,27 @@ nesterov, adagrad or rmsprop. clip_norm and inverse-time decay default to zero.
 weight_decay is for AdamW only. reset=True resets moments and step.
 predict returns probabilities or regression outputs. save(path) and ax.load(path)
 preserve optimizer and shuffle state across completed epochs.
+
+## Monitoring training (1.1 development version)
+
+```python
+model = ax.Classifier([16, 8])
+model.fit(data, epochs=300, patience=15, min_delta=.001, callbacks=[print])
+print(model.summary(), model.best_epoch_)
+```
+
+For Classifier and Regressor, pass `history=True`, callbacks or patience to
+collect `history_`. Each callback receives a separate dictionary after each
+epoch with one-based `epoch`, native training `loss` and post-update `val_loss`.
+Validation uses MSE or mean negative log probability of the true class
+(probability floor 1e-15). No validation rows gives None. Test rows are excluded.
+
+With positive integer patience, validation rows are required. Training stops
+after that many epochs without beating the reference loss by more than
+`min_delta` (default zero). The reference updates on significant improvements.
+The lowest validation loss always determines `best_epoch_`. Only patience
+restores that checkpoint, including when the epoch limit is reached.
+Monitoring runs one native epoch per call and early stopping uses a temporary
+checkpoint. It can cost more than the default single training call.
+History and best epoch are reset on refit and excluded from saved archives.
+Fitted and loaded models support `summary()` with task, widths and parameter count.
