@@ -241,7 +241,8 @@ class ArchiveTests(unittest.TestCase):
             with ZipFile(path) as z:
                 meta = json.loads(z.read("metadata.json"))
                 native = z.read("network.bin")
-            for change in ({"classes":[]},{"layers":[5]},{"classes":[None,"b"]}):
+            for change in ({"classes":[]},{"layers":[5]},{"classes":[None,"b"]},
+                           {"activation":"relu" if meta["activation"] != "relu" else "tanh"}):
                 with ZipFile(path,"w") as z:
                     z.writestr("network.bin",native)
                     z.writestr("metadata.json",json.dumps({**meta,**change}))

@@ -100,8 +100,9 @@ def trial(client, seed, train, tests, folder, budget, lr, frozen):
 
 
 def compare(path, lr, frozen):
-    _, reference = read(REF / ("mnist_base.csv" if lr == .003 else "mnist_fast.csv"))
-    seeds, actual = read(path)
+    _, reference = read(REF / ("mnist_base.csv" if lr == .003 else "mnist_fast.csv"),
+                        expected_lr=lr, expected_seeds=range(1, 6))
+    seeds, actual = read(path, expected_lr=lr, expected_seeds=range(1, 6))
     print("budget method         final   new    drop   paired final delta ± SD (pp)")
     for budget in (20, 80):
         for method in METHODS:

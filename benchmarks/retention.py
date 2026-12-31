@@ -133,7 +133,8 @@ def run(train, tests, seed, budget, lr, folder):
 
 
 def summarize(rows, lr):
-    _, control = read(REF / ("encoder_base.csv" if lr == .003 else "encoder_fast.csv"))
+    _, control = read(REF / ("encoder_base.csv" if lr == .003 else "encoder_fast.csv"),
+                      expected_lr=lr, expected_seeds=range(1, 6))
     groups = defaultdict(list)
     for row in rows:
         key = row["budget"], row["keep"], row["draw"], row["seed"]

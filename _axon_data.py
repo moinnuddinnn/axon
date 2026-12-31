@@ -375,6 +375,8 @@ def load(path):
             task = "multiclass" if width>1 else "binary" if labels else "regression"
             if model._net._layout() != ((len(columns), *model.layers, width), task):
                 raise ValueError("checkpoint topology or task mismatch")
+            if model._net._estimator_activation() != model.activation:
+                raise ValueError("checkpoint activation mismatch")
             return model
     except (zipfile.BadZipFile, KeyError, TypeError, AttributeError) as exc:
         raise ValueError("invalid estimator archive") from exc

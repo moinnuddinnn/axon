@@ -13,12 +13,15 @@ def metrics(matrix):
     return mean(final), mean(matrix[t][t] for t in range(1, 5)), drop
 
 
-def read(path):
+def read(path, *, expected_lr=None, expected_seeds=None):
     groups = defaultdict(dict)
     rates = set()
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
-            rates.add(float(row["lr"]))
+            rate = float(row["lr"])
+            if rate not in (.003, .03) or (expected_lr is not None and rate != expected_lr):
+                raise ValueError("unexpected learning rate")
+            rates.add(rate)
             key = int(row["budget"]), row["method"], int(row["seed"])
             stage = int(row["stage"])
             if stage in groups[key] or not 1 <= stage <= 5:
@@ -30,6 +33,8 @@ def read(path):
     if len(rates) != 1:
         raise ValueError("expected one learning rate per file")
     seeds = sorted({key[2] for key in groups})
+    if expected_seeds is not None and seeds != list(expected_seeds):
+        raise ValueError("unexpected seed set")
     if len(seeds) < 2 or set(groups) != {(b, m, s) for b in (20, 80) for m in METHODS for s in seeds}:
         raise ValueError("missing paired trials")
     if any(len(g) != 5 for g in groups.values()):

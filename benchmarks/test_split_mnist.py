@@ -37,3 +37,10 @@ class SplitTests(unittest.TestCase):
             seeds, groups = read(path)
             self.assertEqual(seeds, [1, 2, 3, 4, 5])
             self.assertEqual(len(groups), 40)
+
+    def test_mismatched_control_grid(self):
+        path = Path(__file__).resolve().parents[1] / "verification" / "encoder_base.csv"
+        with self.assertRaisesRegex(ValueError, "learning rate"):
+            read(path, expected_lr=.03)
+        with self.assertRaisesRegex(ValueError, "seed set"):
+            read(path, expected_seeds=range(1, 7))

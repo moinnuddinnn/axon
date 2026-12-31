@@ -19,6 +19,8 @@ jobs:
       - run: gcc -std=c17 -O3 -DAXON_SCALAR matrix.c test_matrix.c -o /tmp/scalar && /tmp/scalar
       - run: python -m pip install .
       - run: python -m unittest -v test_axon
+      - run: python -m unittest discover -s benchmarks -v
+      - run: python -I test_installed.py
       - run: python test.py
   sanitizers:
     runs-on: ubuntu-latest

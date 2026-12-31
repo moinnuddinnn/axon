@@ -394,6 +394,15 @@ fail:
 }
 
 /* Expose topology for checking estimator metadata without running inference. */
+static PyObject *ann_estimator_activation(ANN *s, PyObject *unused) {
+    (void)unused;
+    for (int l = 1; l < s->core.n - 1; ++l) {
+        if (s->core.activation[l] != s->core.act || s->core.dropout[l] != 0)
+            Py_RETURN_NONE;
+    }
+    return PyUnicode_FromString(ACTS[s->core.act]);
+}
+
 static PyObject *ann_layout(ANN *s, PyObject *unused) {
     PyObject *sizes = PyTuple_New(s->core.n);
     if (!sizes) return NULL;
@@ -546,6 +555,7 @@ static PyMethodDef methods[] = {
     {"gradients", (PyCFunction)(void (*)(void))ann_gradients, METH_VARARGS | METH_KEYWORDS,
      "gradients(X, y) -> mean loss gradients in parameters() order, dropout disabled."},
     {"_encoder_state", (PyCFunction)ann_encoder_state, METH_NOARGS, NULL},
+    {"_estimator_activation", (PyCFunction)ann_estimator_activation, METH_NOARGS, NULL},
     {"_layout", (PyCFunction)ann_layout, METH_NOARGS, NULL},
     {"train", (PyCFunction)(void (*)(void))ann_train, METH_VARARGS | METH_KEYWORDS,
      "train(X, y, epochs=1000, lr=0.01, batch=32, verbose=False, *, optimizer, clip_norm, decay, weight_decay, reset) -> final loss"},
