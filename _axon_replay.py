@@ -101,35 +101,7 @@ class ReplayMemory:
         if type(candidates) is not int or not k <= candidates <= 1000:
             raise ValueError("expected k <= candidates <= 1000")
         samples = self.search(row, candidates)
-        # _key verified all hidden layers are frozen. The output weights
-        # and biases are the final contiguous block in AXON parameter order.
-        width = self.model.trainable_parameter_count()
-        if not width:
-            raise ValueError("interference requires a trainable output layer")
-        if not samples:
-            return []
-
-        def direction(x, y):
-            gradient = self.model.gradients([x], [y])[-width:]
-            norm = math.hypot(*gradient)
-            if not math.isfinite(norm):
-                raise ArithmeticError("nonfinite output gradient norm")
-            return [v / norm for v in gradient] if norm else None
-
-        current = direction(row, label)
-        if current is None:
-            return samples[:k]
-        ranked = []
-        for sample in samples:
-            old = direction(sample.features, sample.label)
-            cosine = None
-            if old is not None:
-                dot = math.fsum(a * b for a, b in zip(current, old))
-                cosine = max(-1.0, min(1.0, dot))
-            ranked.append(replace(sample, gradient_cosine=cosine))
-        # Stable sort preserves Ket order for ties. Undefined directions go last.
-        ranked.sort(key=lambda s: s.gradient_cosine if s.gradient_cosine is not None else math.inf)
-        return ranked[:k]
+        return _rank_conflicts(self.model, [row], [label], samples, k)
 
     def train_step(self, features, label, *, k=2, strategy="similarity",
                    candidates=None, **options):
@@ -139,3 +111,35 @@ class ReplayMemory:
         loss = self.model.train_batch([row] + [s.features for s in samples],
                                       [label] + [s.label for s in samples], **options)
         return loss, samples
+
+
+def _rank_conflicts(model, rows, labels, samples, k):
+    # The caller verified all hidden layers are frozen. The output weights
+    # and biases are the final contiguous block in AXON parameter order.
+    width = model.trainable_parameter_count()
+    if not width:
+        raise ValueError("interference requires a trainable output layer")
+    if not samples:
+        return []
+
+    def direction(xs, ys):
+        gradient = model.gradients(xs, ys)[-width:]
+        norm = math.hypot(*gradient)
+        if not math.isfinite(norm):
+            raise ArithmeticError("nonfinite output gradient norm")
+        return [v / norm for v in gradient] if norm else None
+
+    current = direction(rows, labels)
+    if current is None:
+        return samples[:k]
+    ranked = []
+    for sample in samples:
+        old = direction([sample.features], [sample.label])
+        cosine = None
+        if old is not None:
+            dot = math.fsum(a * b for a, b in zip(current, old))
+            cosine = max(-1.0, min(1.0, dot))
+        ranked.append(replace(sample, gradient_cosine=cosine))
+    # Stable sort preserves Ket order for ties. Undefined directions go last.
+    ranked.sort(key=lambda s: s.gradient_cosine if s.gradient_cosine is not None else math.inf)
+    return ranked[:k]

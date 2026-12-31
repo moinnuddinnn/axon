@@ -219,3 +219,5 @@ a fixed dropout mask. Add -DAXON_SCALAR to disable explicit AVX2 dispatch.
 ## Continual learning experiment
 
 See the [four-strategy forgetting benchmark](docs/forgetting.md) for the protocol, per-seed results and reproduction commands.
+
+[Split MNIST subset](docs/split_mnist.md) compares four strategies across five digit pairs and two replay budgets.
