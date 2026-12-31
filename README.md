@@ -1,6 +1,8 @@
 # AXON
 
-**Development preview** · [Extract hidden vectors and train one replay batch](docs/API.md#feature-extraction-and-incremental-updates-development-branch). Install this checkout with `python -m pip install .` to try [the headless example](examples/replay.py).
+**AXON 1.1.0rc1** · [Continual learning report](docs/research.md) · [Replay API](docs/API.md#persistent-replay-with-ket) · [Headless example](examples/replay.py)
+
+To test this candidate, install the release branch checkout with `python -m pip install .`. The PyPI command below installs the latest stable release.
 
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
@@ -45,12 +47,12 @@ can fit four training points. For a held-out evaluation, try the CSV example bel
 | `Sequential` | Configure dense layers, activations and dropout individually |
 | `ANN` | Specify layer widths and train directly on arrays of values |
 
-## Try the two rings project (development version)
+## Try the two rings project
 
 Can a network tell which ring a point belongs to using only its x and y coordinates?
 The [example](https://github.com/moinnuddinnn/axon/blob/main/examples/rings.py)
 generates 600 noisy points and learns a curved decision boundary.
-It uses early stopping from the development branch. In a fresh environment, run from the repository root:
+It uses early stopping introduced in AXON 1.1. In a fresh environment, run from the repository root:
 
 ```sh
 python -m pip install .

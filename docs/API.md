@@ -56,7 +56,7 @@ weight_decay is for AdamW only. reset=True resets moments and step.
 predict returns probabilities or regression outputs. save(path) and ax.load(path)
 preserve optimizer and shuffle state across completed epochs.
 
-## Feature extraction and incremental updates (development branch)
+## Feature extraction and incremental updates
 
 Use the same native ANN instance across updates. Classifier.fit creates a
 fresh network. For class-incremental classification, choose a fixed output
@@ -94,7 +94,7 @@ net.train_batch([[.7, .7], X[0]], [2, 0])
   and a local server on port 8080. Each invocation creates a new persistent
   demo collection. Use a disposable server working directory.
 
-## Parameter and gradient inspection (development branch)
+## Parameter and gradient inspection
 
 ```python
 import axon
@@ -265,7 +265,7 @@ or explicitly resetting state still resets the optimizer.
 Frozen checkpoints use ANN4 and require a reader with freezing support.
 Unfrozen saves still use ANN3. Older ANN1–3 files load with no layers frozen.
 
-## Monitoring training (1.1 development version)
+## Monitoring training
 
 ```python
 model = ax.Classifier([16, 8])
