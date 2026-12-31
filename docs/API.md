@@ -128,6 +128,50 @@ example would increase the old loss to first order. Cosine measures direction
 only. The example does not predict the actual loss change under Adam or
 establish that gradient-based replay reduces forgetting.
 
+## Persistent replay with Ket
+
+Install the optional Ket Python client from your local Ket checkout and run
+its server on localhost port 8080. From an installed AXON checkout run
+
+```sh
+demo=$(mktemp -d)
+python examples/replay_memory.py "$demo"
+python examples/replay_memory.py "$demo"
+```
+
+The first process saves a checkpoint and namespace in the demo directory.
+The second recovers examples from Ket, updates the head and saves the model.
+Keep Ket's data directory across restarts. Each fresh demo creates a persistent
+collection. Use only trusted local data and a dedicated directory.
+
+```python
+# For a trained two-input multiclass model with one hidden layer
+net.freeze(0)
+memory = axon.ReplayMemory(net, "trial1", create=True)
+record_id = memory.add([1, .1], 0)
+net.save("trial.ann")
+
+# Later
+net = axon.load("trial.ann")
+memory = axon.ReplayMemory(net, "trial1")
+loss, samples = memory.train_step([.7, .7], 2, k=2, lr=.01)
+```
+
+Use binary or multiclass models with all hidden layers frozen. Use a new
+namespace when preprocessing or label meanings change. The collection name
+includes a fingerprint of the topology, task, hidden activations and hidden
+parameters. Each operation checks the encoder, costing a pass over its weights.
+An encoder change requires repopulating a new collection.
+
+Ket stores a normalized embedding and plaintext JSON input/label pair in each
+record's title. The tag identifies the encoder. Keep inputs small enough for
+Ket's 1 MiB request limit. No retention limit or deduplication is applied.
+Use search(features, k) for ranked samples alone. train_step mixes the current
+row with up to k neighbors, returns pre-update loss and samples, and never
+inserts automatically. Call add explicitly after retrieval to retain a row.
+Retrieval uses one search plus one read per hit. Use a single writer.
+Checkpoint saves and Ket writes are separate operations.
+
 ## Training workspace
 
 Each model caches native activations, deltas, parameter gradients and shuffle

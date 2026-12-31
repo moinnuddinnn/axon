@@ -545,3 +545,69 @@ class WorkspaceTests(unittest.TestCase):
             net.clear_workspace()
             net.save(path)
             self.assertEqual(path.read_bytes(), before)
+
+
+class MemoryTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.client = Mock()
+        self.collection = self.client.create_collection.return_value
+        self.net = axon.ANN([2, 4, 3], activation="tanh", task="multiclass")
+        self.net.freeze(0)
+        self.memory = axon.ReplayMemory(self.net, "test", create=True, client=self.client)
+
+    def test_roundtrip(self):
+        from types import SimpleNamespace
+        self.collection.insert.return_value = 7
+        self.assertEqual(self.memory.add([1, .25], 1), 7)
+        record = SimpleNamespace(live=True, **self.collection.insert.call_args.kwargs)
+        self.collection.search.return_value = [SimpleNamespace(id=7, score=.9)]
+        self.collection.get.return_value = record
+        self.client.list_collections.return_value = [self.memory.name]
+        self.client.collection.return_value = self.collection
+        other = axon.ReplayMemory(self.net, "test", client=self.client)
+        keys = self.net.encode([[1, .25]])
+        before = self.net.parameters()
+        loss, hits = other.train_step([.6, .4], 2)
+        self.assertEqual(hits, [axon.ReplaySample(7, (1., .25), 1, .9)])
+        self.assertGreater(loss, 0)
+        self.assertEqual(keys, self.net.encode([[1, .25]]))
+        self.assertNotEqual(before, self.net.parameters())
+        self.collection.insert.assert_called_once()
+
+    def test_encoder_drift(self):
+        self.net.unfreeze(0)
+        with self.assertRaises(ValueError):
+            self.memory.search([1, 0])
+        self.net.train_batch([[1, 0]], [1])
+        self.net.freeze(0)
+        with self.assertRaises(ValueError):
+            self.memory.add([1, 0], 1)
+        self.client.list_collections.return_value = [self.memory.name]
+        with self.assertRaises(ValueError):
+            axon.ReplayMemory(self.net, "test", client=self.client)
+
+    def test_invalid_data(self):
+        for x, label in [([1], 0), ([1, 0], 3), ([1, 0], True),
+                         ([0, 0], 0), ([float("nan"), 1], 1)]:
+            with self.assertRaises(ValueError):
+                self.memory.add(x, label)
+        self.collection.insert.assert_not_called()
+
+    def test_corrupt_record_blocks_update(self):
+        from types import SimpleNamespace
+        self.memory.add([1, 0], 0)
+        tag = self.collection.insert.call_args.kwargs["tag"]
+        before = self.net.parameters()
+        self.collection.search.return_value = [SimpleNamespace(id=1, score=1)]
+        for t, data in [("other", "[[1,0],0]"), (tag, "[[1,0],5]"), (tag, "bad")]:
+            self.collection.get.return_value = SimpleNamespace(live=True, title=data, tag=t)
+            with self.assertRaises(ValueError):
+                self.memory.train_step([1, 0], 1)
+        self.assertEqual(before, self.net.parameters())
+
+    def test_empty_memory(self):
+        self.collection.search.return_value = []
+        loss, hits = self.memory.train_step([1, 0], 0)
+        self.assertEqual(hits, [])
+        self.assertGreater(loss, 0)

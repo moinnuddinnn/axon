@@ -455,6 +455,20 @@ done:
     return result;
 }
 
+/* Local replay identity excludes the trainable output and optimizer. */
+static PyObject *ann_encoder_state(ANN *s, PyObject *unused) {
+    (void)unused;
+    Axon *net = &s->core;
+    int hidden = net->n - 2;
+    if (hidden < 1 || (net->frozen & ((1u << hidden)-1)) != ((1u << hidden)-1)) {
+        PyErr_SetString(PyExc_ValueError, "replay requires a frozen hidden encoder");
+        return NULL;
+    }
+    return Py_BuildValue("(NN)",
+        PyBytes_FromStringAndSize((const char *)(net->activation+1), hidden*sizeof(int)),
+        PyBytes_FromStringAndSize((const char *)net->p, net->off[net->n-1]*sizeof(double)));
+}
+
 static PyObject *ann_clear_workspace(ANN *s, PyObject *unused) {
     (void)unused;
     if (s->core.work.busy) {
@@ -531,6 +545,7 @@ static PyMethodDef methods[] = {
      "Return a flat copy of weights and biases in native order."},
     {"gradients", (PyCFunction)(void (*)(void))ann_gradients, METH_VARARGS | METH_KEYWORDS,
      "gradients(X, y) -> mean loss gradients in parameters() order, dropout disabled."},
+    {"_encoder_state", (PyCFunction)ann_encoder_state, METH_NOARGS, NULL},
     {"_layout", (PyCFunction)ann_layout, METH_NOARGS, NULL},
     {"train", (PyCFunction)(void (*)(void))ann_train, METH_VARARGS | METH_KEYWORDS,
      "train(X, y, epochs=1000, lr=0.01, batch=32, verbose=False, *, optimizer, clip_norm, decay, weight_decay, reset) -> final loss"},

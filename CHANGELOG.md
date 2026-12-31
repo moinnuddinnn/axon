@@ -2,6 +2,7 @@
 
 ## 1.1.0 (unreleased)
 
+- Added ReplayMemory for optional Ket-backed retrieval and supervised replay across restarts.
 - Reuse native training buffers across updates and add clear_workspace() for explicit release.
 - Added dense layer freezing, trainable parameter counts and frozen checkpoint support.
 - Added parameter_count(), parameters() and deterministic gradients() for inspecting dense networks.
