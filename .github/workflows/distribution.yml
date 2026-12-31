@@ -7,8 +7,8 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main]
-    paths: ['.github/workflows/distribution.yml']
+    branches: [main, "release/**"]
+    paths: ['.github/workflows/distribution.yml', 'setup.py']
 permissions:
   contents: read
 concurrency: axon-distribution

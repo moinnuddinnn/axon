@@ -1,6 +1,6 @@
 # AXON
 
-**Development preview** · [Extract hidden vectors and train one replay batch](docs/API.md#feature-extraction-and-incremental-updates-development-branch). Install this checkout with `python -m pip install .` to try [the headless example](examples/replay.py).
+**AXON 1.1.0** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.1.0/examples/replay.py)
 
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
@@ -20,7 +20,7 @@ python -m pip install axon-nn
 
 Install **`axon-nn`** and import **`axon`**. Use a fresh virtual environment
 to avoid conflicts with other packages named `axon` or `ann`.
-Version 1.0.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
+Version 1.1.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
 Windows x86-64 and macOS Apple silicon.
 
 ## Learn XOR in five lines
@@ -45,12 +45,12 @@ can fit four training points. For a held-out evaluation, try the CSV example bel
 | `Sequential` | Configure dense layers, activations and dropout individually |
 | `ANN` | Specify layer widths and train directly on arrays of values |
 
-## Try the two rings project (development version)
+## Try the two rings project
 
 Can a network tell which ring a point belongs to using only its x and y coordinates?
 The [example](https://github.com/moinnuddinnn/axon/blob/main/examples/rings.py)
 generates 600 noisy points and learns a curved decision boundary.
-It uses early stopping from the development branch. In a fresh environment, run from the repository root:
+It uses early stopping introduced in AXON 1.1. In a fresh environment, run from the repository root:
 
 ```sh
 python -m pip install .

@@ -10,3 +10,20 @@ with tempfile.TemporaryDirectory() as root:
     path = Path(root)/"model.axon"
     model.save(path)
     assert axon.load(path).predict([[1],[0]]) == ["yes","no"]
+
+# Exercise the packaged extension and replay module without installing Ket.
+assert callable(axon.ReplayMemory)
+net = axon.ANN([2, 4, 3], activation="tanh", task="multiclass")
+net.freeze(0)
+rows = [[1, .1], [.1, 1]]
+keys = net.encode(rows)
+before = net.parameters()
+net.train_batch(rows, [0, 1])
+assert keys == net.encode(rows) and net.parameters() != before
+with tempfile.TemporaryDirectory() as root:
+    path = Path(root) / "frozen.ann"
+    net.save(path)
+    restored = axon.load(path)
+    assert restored.frozen_layers() == [0] and restored.encode(rows) == keys
+    assert restored.train_batch(rows, [1, 2]) == net.train_batch(rows, [1, 2])
+    assert restored.parameters() == net.parameters()
