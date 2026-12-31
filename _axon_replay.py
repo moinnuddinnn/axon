@@ -92,15 +92,18 @@ class ReplayMemory:
             raise ValueError("k must be between 1 and 1000")
         if strategy == "similarity":
             if candidates is not None:
-                raise ValueError("candidates requires the interference strategy")
+                raise ValueError("candidates requires interference or hybrid")
             return self.search(row, k)
-        if strategy != "interference":
-            raise ValueError("strategy must be similarity or interference")
+        if strategy not in ("interference", "hybrid"):
+            raise ValueError("strategy must be similarity, interference or hybrid")
         if candidates is None:
             candidates = min(4 * k, 1000)
         if type(candidates) is not int or not k <= candidates <= 1000:
             raise ValueError("expected k <= candidates <= 1000")
         samples = self.search(row, candidates)
+        if strategy == "hybrid":
+            ranked = _rank_conflicts(self.model, [row], [label], samples, len(samples))
+            return _diversify(self.model, ranked, k)
         return _rank_conflicts(self.model, [row], [label], samples, k)
 
     def train_step(self, features, label, *, k=2, strategy="similarity",
@@ -148,3 +151,38 @@ def _rank_suffix(model, rows, labels, samples, k, width):
     # Stable sort preserves Ket order for ties. Undefined directions go last.
     ranked.sort(key=lambda s: s.gradient_cosine if s.gradient_cosine is not None else math.inf)
     return ranked[:k]
+
+
+def _diversify(model, ranked, k):
+    """Greedy equal-weight conflict, nearest-selected distance and class coverage."""
+    if not ranked:
+        return []
+    vectors = []
+    for key in model.encode([s.features for s in ranked]):
+        norm = math.hypot(*key)
+        if not norm or not math.isfinite(norm):
+            raise ValueError("hybrid selection requires finite nonzero embeddings")
+        vectors.append([v/norm for v in key])
+    remaining = list(range(len(ranked)))
+    distances = [1.0] * len(ranked)
+    counts = {}
+    chosen = []
+
+    def score(i):
+        sample = ranked[i]
+        conflict = (1 - (sample.gradient_cosine or 0.0)) / 2
+        coverage = 1 / (1 + counts.get(sample.label, 0))
+        return conflict + distances[i] + coverage
+
+    while remaining and len(chosen) < k:
+        best = max(remaining, key=score)
+        remaining.remove(best)
+        sample = ranked[best]
+        chosen.append(sample)
+        counts[sample.label] = counts.get(sample.label, 0) + 1
+        if len(chosen) == k:
+            break
+        for i in remaining:
+            cosine = math.fsum(a*b for a, b in zip(vectors[i], vectors[best], strict=True))
+            distances[i] = min(distances[i], max(0., (1-cosine)/2))
+    return chosen
