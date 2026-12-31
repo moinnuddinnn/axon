@@ -2,6 +2,7 @@
 
 ## 1.1.0 (unreleased)
 
+- Added full-dataset replay ablations, paired accuracy reports and resource measurements.
 - Added optional hybrid replay with gradient conflict, embedding diversity and class coverage.
 - Added optional interference-aware replay and a read-only selection preview.
 - Added ReplayMemory for optional Ket-backed retrieval and supervised replay across restarts.

@@ -227,3 +227,5 @@ See the [four-strategy forgetting benchmark](docs/forgetting.md) for the protoco
 [Replay memory experiment](docs/retention.md) compares reservoir retention and class-balanced replay batches.
 
 [Hybrid replay](docs/hybrid.md) combines gradient conflict, embedding diversity and class coverage.
+
+[Full MNIST and Fashion-MNIST ablations](docs/ablation.md) compare ten replay policies using every original image.
