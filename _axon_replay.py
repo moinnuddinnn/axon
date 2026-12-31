@@ -119,6 +119,11 @@ def _rank_conflicts(model, rows, labels, samples, k):
     width = model.trainable_parameter_count()
     if not width:
         raise ValueError("interference requires a trainable output layer")
+    return _rank_suffix(model, rows, labels, samples, k, width)
+
+
+def _rank_suffix(model, rows, labels, samples, k, width):
+    """Compare a fixed parameter suffix even during encoder ablation."""
     if not samples:
         return []
 

@@ -221,3 +221,5 @@ a fixed dropout mask. Add -DAXON_SCALAR to disable explicit AVX2 dispatch.
 See the [four-strategy forgetting benchmark](docs/forgetting.md) for the protocol, per-seed results and reproduction commands.
 
 [Split MNIST subset](docs/split_mnist.md) compares four strategies across five digit pairs and two replay budgets.
+
+[Trainable encoder comparison](docs/encoder.md) tests refreshed replay keys against the frozen Split MNIST controls.
