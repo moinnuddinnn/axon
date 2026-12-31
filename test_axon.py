@@ -611,3 +611,64 @@ class MemoryTests(unittest.TestCase):
         loss, hits = self.memory.train_step([1, 0], 0)
         self.assertEqual(hits, [])
         self.assertGreater(loss, 0)
+
+    def test_interference_head_only(self):
+        import math
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        samples = [axon.ReplaySample(5, (.8, .1), 2, .99),
+                   axon.ReplaySample(7, (.1, .9), 1, .81)]
+        query = [.7, .7]
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                self.memory, "search", return_value=samples) as search:
+            path = Path(folder) / "state.ann"
+            self.net.save(path)
+            before = path.read_bytes()
+            control = axon.load(path)
+            result = self.memory.select(query, 2, k=1, candidates=2, strategy="interference")
+            search.assert_called_once_with(tuple(query), 2)
+            self.net.save(path)
+            self.assertEqual(before, path.read_bytes())
+            self.assertEqual(result[0].id, 7)
+            self.assertEqual(result[0].score, .81)
+            # 2 inputs * 4 hidden units + 4 biases precede the trainable head.
+            a = self.net.gradients([query], [2])[12:]
+            b = self.net.gradients([[.1, .9]], [1])[12:]
+            expected = sum(x*y for x, y in zip(a, b)) / (math.hypot(*a)*math.hypot(*b))
+            self.assertAlmostEqual(result[0].gradient_cosine, expected, places=13)
+            loss, chosen = self.memory.train_step(query, 2, k=1, candidates=2,
+                                                  strategy="interference", lr=.03)
+            self.assertEqual(chosen, result)
+            self.assertEqual(loss, control.train_batch([query, [.1, .9]], [2, 1], lr=.03))
+            self.assertEqual(self.net.parameters(), control.parameters())
+
+    def test_selection_arguments(self):
+        for args in [dict(k=True), dict(k=0), dict(candidates=1), dict(candidates=1001),
+                     dict(candidates=True), dict(strategy="unknown")]:
+            with self.assertRaises(ValueError):
+                self.memory.select([1, 0], 1, **dict({"strategy": "interference"}, **args))
+        with self.assertRaises(ValueError):
+            self.memory.select([1, 0], 1, candidates=4)
+        self.collection.search.assert_not_called()
+
+    def test_interference_empty_and_frozen(self):
+        self.collection.search.return_value = []
+        self.assertEqual(self.memory.select([1, 0], 1, strategy="interference"), [])
+        self.net.freeze(-1)
+        with self.assertRaises(ValueError):
+            self.memory.select([1, 0], 1, strategy="interference")
+
+    def test_zero_direction_and_ties(self):
+        from unittest.mock import Mock, patch
+        samples = [axon.ReplaySample(i, (1., .2), 0, .9) for i in (3, 2, 1)]
+        model = Mock()
+        model.trainable_parameter_count.return_value = 2
+        with patch.object(self.memory, "search", return_value=samples), patch.object(
+                self.memory, "model", model):
+            model.gradients.return_value = [0, 0]
+            self.assertEqual(self.memory.select([1, 0], 1, strategy="interference"), samples[:2])
+            model.gradients.side_effect = [[1, 0], [0, 0], [1, 0], [1, 0]]
+            ranked = self.memory.select([1, 0], 1, k=4, strategy="interference")
+            self.assertEqual([s.id for s in ranked], [2, 1, 3])
+            self.assertIsNone(ranked[-1].gradient_cosine)

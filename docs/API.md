@@ -172,6 +172,35 @@ inserts automatically. Call add explicitly after retrieval to retain a row.
 Retrieval uses one search plus one read per hit. Use a single writer.
 Checkpoint saves and Ket writes are separate operations.
 
+### Interference-aware replay
+
+Run `python examples/interference_replay.py "$demo"` with the directory from
+the persistent replay example and the same Ket server. The example updates
+an in-memory model once and leaves the saved checkpoint and records intact.
+
+```python
+options = dict(strategy="interference", candidates=8, k=2)
+preview = memory.select([.7, .7], 2, **options)
+loss, samples = memory.train_step([.7, .7], 2, **options)
+```
+
+Both calls default to similarity. select previews the decision without training.
+For interference, Ket first retrieves a similarity shortlist (default 4 times k,
+capped at 1000). Choose a candidate count between k and 1000. AXON computes the current
+example's gradient and one per candidate, comparing only the trainable output
+weights and biases. ReplaySample.score retains Ket similarity. gradient_cosine
+is the cosine between the two output gradients. Smaller values rank first,
+with ties in Ket order. A zero candidate gradient goes last. A zero current
+gradient falls back to similarity. Undefined or uncomputed cosines are None.
+Selection still fills up to k slots if all gradients agree.
+
+A negative dot product predicts an increase in the old example's loss for
+a sufficiently small plain SGD step on the current example alone. Cosine
+ignores magnitude. Actual mixed batches and adaptive optimizers can behave
+differently. Evaluate forgetting separately on held-out data. Searching
+only a shortlist can miss conflicting examples outside it.
+
+
 ## Training workspace
 
 Each model caches native activations, deltas, parameter gradients and shuffle

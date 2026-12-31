@@ -1,5 +1,5 @@
 """Local, append-only supervised replay with a frozen AXON encoder."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import math
@@ -12,6 +12,7 @@ class ReplaySample:
     features: tuple[float, ...]
     label: int
     score: float
+    gradient_cosine: float | None = None
 
 
 class ReplayMemory:
@@ -84,10 +85,57 @@ class ReplayMemory:
                                         self._label(payload[1]), hit.score))
         return samples
 
-    def train_step(self, features, label, *, k=2, **options):
+    def select(self, features, label, *, k=2, strategy="similarity", candidates=None):
+        """Rank without updating. Smaller gradient cosine means greater conflict."""
+        row, label = self._features(features), self._label(label)
+        if type(k) is not int or not 1 <= k <= 1000:
+            raise ValueError("k must be between 1 and 1000")
+        if strategy == "similarity":
+            if candidates is not None:
+                raise ValueError("candidates requires the interference strategy")
+            return self.search(row, k)
+        if strategy != "interference":
+            raise ValueError("strategy must be similarity or interference")
+        if candidates is None:
+            candidates = min(4 * k, 1000)
+        if type(candidates) is not int or not k <= candidates <= 1000:
+            raise ValueError("expected k <= candidates <= 1000")
+        samples = self.search(row, candidates)
+        # _key verified all hidden layers are frozen. The output weights
+        # and biases are the final contiguous block in AXON parameter order.
+        width = self.model.trainable_parameter_count()
+        if not width:
+            raise ValueError("interference requires a trainable output layer")
+        if not samples:
+            return []
+
+        def direction(x, y):
+            gradient = self.model.gradients([x], [y])[-width:]
+            norm = math.hypot(*gradient)
+            if not math.isfinite(norm):
+                raise ArithmeticError("nonfinite output gradient norm")
+            return [v / norm for v in gradient] if norm else None
+
+        current = direction(row, label)
+        if current is None:
+            return samples[:k]
+        ranked = []
+        for sample in samples:
+            old = direction(sample.features, sample.label)
+            cosine = None
+            if old is not None:
+                dot = math.fsum(a * b for a, b in zip(current, old))
+                cosine = max(-1.0, min(1.0, dot))
+            ranked.append(replace(sample, gradient_cosine=cosine))
+        # Stable sort preserves Ket order for ties. Undefined directions go last.
+        ranked.sort(key=lambda s: s.gradient_cosine if s.gradient_cosine is not None else math.inf)
+        return ranked[:k]
+
+    def train_step(self, features, label, *, k=2, strategy="similarity",
+                   candidates=None, **options):
         """Retrieve before updating. The caller explicitly decides what to retain."""
         row, label = self._features(features), self._label(label)
-        samples = self.search(row, k)
+        samples = self.select(row, label, k=k, strategy=strategy, candidates=candidates)
         loss = self.model.train_batch([row] + [s.features for s in samples],
                                       [label] + [s.label for s in samples], **options)
         return loss, samples
