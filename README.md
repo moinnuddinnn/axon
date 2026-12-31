@@ -223,3 +223,5 @@ See the [four-strategy forgetting benchmark](docs/forgetting.md) for the protoco
 [Split MNIST subset](docs/split_mnist.md) compares four strategies across five digit pairs and two replay budgets.
 
 [Trainable encoder comparison](docs/encoder.md) tests refreshed replay keys against the frozen Split MNIST controls.
+
+[Replay memory experiment](docs/retention.md) compares reservoir retention and class-balanced replay batches.
