@@ -241,7 +241,8 @@ class ArchiveTests(unittest.TestCase):
             with ZipFile(path) as z:
                 meta = json.loads(z.read("metadata.json"))
                 native = z.read("network.bin")
-            for change in ({"classes":[]},{"layers":[5]},{"classes":[None,"b"]}):
+            for change in ({"classes":[]},{"layers":[5]},{"classes":[None,"b"]},
+                           {"activation":"relu" if meta["activation"] != "relu" else "tanh"}):
                 with ZipFile(path,"w") as z:
                     z.writestr("network.bin",native)
                     z.writestr("metadata.json",json.dumps({**meta,**change}))
@@ -293,3 +294,382 @@ class MonitoringTests(unittest.TestCase):
         model.fit(data, epochs=2, history=True)
         self.assertIsNone(model.history_[0]["val_loss"])
         self.assertIsNone(model.best_epoch_)
+
+
+class ReplayTests(unittest.TestCase):
+    X = [[0, 0], [1, 0], [0, 1], [1, 1]]
+    y = [0, 1, 1, 0]
+
+    def network(self):
+        return axon.Sequential([
+            axon.Dense(2, 5, "relu"), axon.Dropout(.4),
+            axon.Dense(5, 1, "sigmoid"), axon.Dense(1, 1, "sigmoid")
+        ], seed=15)
+
+    def test_hidden_indices_and_shape(self):
+        net = self.network()
+        first = net.encode(self.X, layer=0)
+        last = net.encode(self.X)
+        self.assertEqual(first, net.encode(self.X, -2))
+        self.assertEqual(last, net.encode(self.X, 1))
+        self.assertEqual([len(row) for row in first], [5] * 4)
+        self.assertTrue(all(v >= 0 for row in first for v in row))
+        self.assertEqual([len(row) for row in last], [1] * 4)
+        self.assertTrue(all(0 < row[0] < 1 for row in last))
+        first[0][0] = -1
+        self.assertNotEqual(first, net.encode(self.X, 0))
+
+    def test_invalid_features(self):
+        net = self.network()
+        for layer in (-3, 2):
+            with self.assertRaises(ValueError):
+                net.encode(self.X, layer)
+        with self.assertRaises(ValueError):
+            axon.ANN([2, 1]).encode(self.X)
+        with self.assertRaises(ValueError):
+            net.encode([[1]])
+        self.assertEqual(len(axon.ANN([2, 3, 1]).encode(self.X)[0]), 3)
+
+    def test_one_step_and_dropout_state(self):
+        for opt in ("sgd", "momentum", "nesterov", "adam", "adamw", "adagrad", "rmsprop"):
+            with self.subTest(optimizer=opt):
+                a, b = self.network(), self.network()
+                for n in (4, 2, 3):
+                    options = dict(lr=.01, optimizer=opt, decay=.1, clip_norm=.5)
+                    self.assertEqual(a.encode(self.X), a.encode(self.X))
+                    loss = a.train_batch(self.X[:n], self.y[:n], **options)
+                    reference = b.train(self.X[:n], self.y[:n], epochs=1, batch=n, **options)
+                    self.assertEqual(loss, reference)
+                    self.assertEqual(a.predict(self.X), b.predict(self.X))
+
+    def test_batch_default_and_resume(self):
+        import tempfile
+        from pathlib import Path
+        a, b = self.network(), self.network()
+        for net in (a, b):
+            net.train(self.X, self.y, epochs=1, batch=2)
+            net.train_batch(self.X, self.y)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "replay.ann"
+            a.save(path)
+            restored = axon.load(path)
+            self.assertEqual(restored.encode(self.X), a.encode(self.X))
+            self.assertEqual(restored.train(self.X, self.y, epochs=1),
+                             b.train(self.X, self.y, epochs=1, batch=2))
+            self.assertEqual(restored.predict(self.X), b.predict(self.X))
+
+    def test_reject_batch_overrides(self):
+        for key in ("batch", "epochs"):
+            with self.assertRaises(TypeError):
+                self.network().train_batch(self.X, self.y, **{key: 2})
+
+
+class InspectionTests(unittest.TestCase):
+    def test_layout_and_copy(self):
+        net = axon.ANN([2, 3, 2], task="regression")
+        self.assertEqual(net.parameter_count(), 17)
+        params = net.parameters()
+        self.assertEqual(len(params), 17)
+        params[0] += 1
+        self.assertNotEqual(params, net.parameters())
+        # Row-major output weights followed by both output biases.
+        linear = axon.ANN([2, 2], task="regression")
+        x = [[2, -3]]
+        a, b = linear.predict(x)[0]
+        self.assertEqual(linear.gradients(X=x, y=[[0, 0]]),
+                         [2*a, -3*a, 2*b, -3*b, a, b])
+
+    def test_gradient_matches_sgd(self):
+        x = [[.2, .7], [-.6, .1], [.4, -.2]]
+        for task, width, y in [("multiclass", 3, [0, 2, 1]),
+                               ("regression", 1, [1., .2, .5]),
+                               ("binary", 1, [1, 0, 1])]:
+            net = axon.ANN([2, 4, width], task=task)
+            before = net.parameters()
+            grads = net.gradients(x, y)
+            self.assertEqual(len(grads), net.parameter_count())
+            net.train_batch(x, y, lr=.05, optimizer="sgd")
+            for old, new, g in zip(before, net.parameters(), grads):
+                self.assertAlmostEqual(old - .05*g, new, places=13)
+
+    def test_unchanged_checkpoint_and_next_step(self):
+        from pathlib import Path
+        import tempfile
+        net = axon.Sequential([axon.Dense(2, 4, "tanh"), axon.Dropout(.4),
+                               axon.Dense(4, 1, "sigmoid")])
+        x, y = [[1, 0], [0, 1]], [1, 0]
+        net.train_batch(x, y, optimizer="adamw", clip_norm=.1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.bin"
+            net.save(path)
+            before = path.read_bytes()
+            control = axon.load(path)
+            self.assertEqual(net.gradients(x, y), net.gradients(x, y))
+            self.assertEqual(net.parameters(), control.parameters())
+            net.save(path)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(net.train_batch(x, y), control.train_batch(x, y))
+            self.assertEqual(net.parameters(), control.parameters())
+
+    def test_auto_and_invalid_inputs(self):
+        net = axon.ANN([2, 2])
+        net.gradients([[1, 2]], [1])
+        with self.assertRaises(RuntimeError):
+            net.predict([[1, 2]])
+        net = axon.ANN([2, 2], task="multiclass")
+        before = net.parameters()
+        for x, y in [([[1]], [0]), ([[1, 2]], [[0, 0]]),
+                     ([[1, 2]], [0, 1]), ([[float("nan"), 1]], [0])]:
+            with self.assertRaises(ValueError):
+                net.gradients(x, y)
+        self.assertEqual(before, net.parameters())
+
+
+class FreezeTests(unittest.TestCase):
+    x, y = [[1, .2], [.1, 1]], [0, 1]
+
+    def model(self):
+        return axon.ANN([2, 4, 2], activation="tanh", task="multiclass", seed=7)
+
+    def test_pause_and_resume(self):
+        for opt in ("sgd", "momentum", "nesterov", "adam", "adamw", "adagrad", "rmsprop"):
+            with self.subTest(optimizer=opt):
+                net = self.model()
+                options = dict(optimizer=opt, weight_decay=.1 if opt == "adamw" else 0)
+                net.train_batch(self.x, self.y, **options)
+                before, keys = net.parameters(), net.encode(self.x)
+                net.freeze(0)
+                self.assertEqual(net.trainable_parameter_count(), 10)
+                net.train(self.x, self.y, epochs=2, **options)
+                net.train_batch(self.x, self.y, **options)
+                self.assertEqual(keys, net.encode(self.x))
+                self.assertEqual(before[:12], net.parameters()[:12])
+                self.assertNotEqual(before[12:], net.parameters()[12:])
+                net.unfreeze(0)
+                net.train_batch(self.x, self.y, **options)
+                self.assertNotEqual(before[:12], net.parameters()[:12])
+
+    def test_middle_backprop(self):
+        net = axon.ANN([2, 3, 4, 1], activation="tanh", task="binary")
+        net.freeze(1)
+        before = net.parameters()
+        net.train_batch(self.x, self.y)
+        after = net.parameters()
+        self.assertNotEqual(before[:9], after[:9])
+        self.assertEqual(before[9:25], after[9:25])
+        self.assertNotEqual(before[25:], after[25:])
+
+    def test_indices(self):
+        net = self.model()
+        with self.assertRaises(TypeError):
+            net.freeze(True)
+        for i in (-3, 2):
+            with self.assertRaises(ValueError):
+                net.freeze(i)
+        grad = net.gradients(self.x, self.y)
+        for i in (-1, 1, 0):
+            net.freeze(i)
+        self.assertEqual(net.frozen_layers(), [0, 1])
+        self.assertEqual(net.trainable_parameter_count(), 0)
+        self.assertEqual(net.gradients(self.x, self.y), grad)
+        with self.assertRaises(ValueError):
+            net.train_batch(self.x, self.y)
+        net.unfreeze(-1)
+        self.assertEqual(net.frozen_layers(), [0])
+
+    def test_clip(self):
+        from math import hypot
+        net = self.model()
+        net.freeze(0)
+        before = net.parameters()
+        g = net.gradients(self.x, self.y)[12:]
+        net.train_batch(self.x, self.y, optimizer="sgd", lr=.1, clip_norm=.001)
+        for a, b, v in zip(before[12:], net.parameters()[12:], g):
+            self.assertAlmostEqual(a - b, .0001 * v / hypot(*g), places=12)
+
+    def test_dropout(self):
+        def run(extra):
+            net = axon.Sequential([axon.Dense(2, 4, "tanh"), *extra,
+                                   axon.Dense(4, 1, "sigmoid")], seed=4)
+            net.freeze(0)
+            net.train_batch(self.x, self.y)
+            return net.parameters()
+        self.assertEqual(run([]), run([axon.Dropout(.8)]))
+
+    def test_resume(self):
+        import tempfile
+        from pathlib import Path
+        net = self.model()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "freeze.ann"
+            net.train_batch(self.x, self.y, optimizer="adamw")
+            net.save(path)
+            self.assertEqual(path.read_bytes()[:4], b"ANN3")
+            self.assertEqual(axon.load(path).frozen_layers(), [])
+            net.freeze(0)
+            net.train_batch(self.x, self.y, optimizer="adamw")
+            net.save(path)
+            other = axon.load(path)
+            self.assertEqual(other.frozen_layers(), [0])
+            for model in (net, other):
+                model.train_batch(self.x, self.y, optimizer="adamw")
+                model.unfreeze(0)
+                model.train_batch(self.x, self.y, optimizer="adamw")
+            self.assertEqual(net.parameters(), other.parameters())
+            raw = path.read_bytes()
+            for bad in (raw[:-1], raw[:-4] + b"\xff"*4):
+                path.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    axon.load(path)
+
+
+class WorkspaceTests(unittest.TestCase):
+    def test_reuse_matches_fresh_buffers(self):
+        cached, fresh = ReplayTests().network(), ReplayTests().network()
+        for n, batch in [(1, 1), (4, 3), (2, 2), (4, 4), (3, 1)] * 4:
+            fresh.clear_workspace()
+            losses = [net.train(ReplayTests.X[:n], ReplayTests.y[:n], epochs=2,
+                                batch=batch) for net in (cached, fresh)]
+            self.assertEqual(losses[0], losses[1])
+            self.assertEqual(cached.parameters(), fresh.parameters())
+
+    def test_clear_preserves_checkpoint(self):
+        from pathlib import Path
+        import tempfile
+        net = ReplayTests().network()
+        net.train_batch(ReplayTests.X, ReplayTests.y)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "net.ann"
+            net.save(path)
+            before = path.read_bytes()
+            net.clear_workspace()
+            net.clear_workspace()
+            net.save(path)
+            self.assertEqual(path.read_bytes(), before)
+
+
+class MemoryTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.client = Mock()
+        self.collection = self.client.create_collection.return_value
+        self.net = axon.ANN([2, 4, 3], activation="tanh", task="multiclass")
+        self.net.freeze(0)
+        self.memory = axon.ReplayMemory(self.net, "test", create=True, client=self.client)
+
+    def test_roundtrip(self):
+        from types import SimpleNamespace
+        self.collection.insert.return_value = 7
+        self.assertEqual(self.memory.add([1, .25], 1), 7)
+        record = SimpleNamespace(live=True, **self.collection.insert.call_args.kwargs)
+        self.collection.search.return_value = [SimpleNamespace(id=7, score=.9)]
+        self.collection.get.return_value = record
+        self.client.list_collections.return_value = [self.memory.name]
+        self.client.collection.return_value = self.collection
+        other = axon.ReplayMemory(self.net, "test", client=self.client)
+        keys = self.net.encode([[1, .25]])
+        before = self.net.parameters()
+        loss, hits = other.train_step([.6, .4], 2)
+        self.assertEqual(hits, [axon.ReplaySample(7, (1., .25), 1, .9)])
+        self.assertGreater(loss, 0)
+        self.assertEqual(keys, self.net.encode([[1, .25]]))
+        self.assertNotEqual(before, self.net.parameters())
+        self.collection.insert.assert_called_once()
+
+    def test_encoder_drift(self):
+        self.net.unfreeze(0)
+        with self.assertRaises(ValueError):
+            self.memory.search([1, 0])
+        self.net.train_batch([[1, 0]], [1])
+        self.net.freeze(0)
+        with self.assertRaises(ValueError):
+            self.memory.add([1, 0], 1)
+        self.client.list_collections.return_value = [self.memory.name]
+        with self.assertRaises(ValueError):
+            axon.ReplayMemory(self.net, "test", client=self.client)
+
+    def test_invalid_data(self):
+        for x, label in [([1], 0), ([1, 0], 3), ([1, 0], True),
+                         ([0, 0], 0), ([float("nan"), 1], 1)]:
+            with self.assertRaises(ValueError):
+                self.memory.add(x, label)
+        self.collection.insert.assert_not_called()
+
+    def test_corrupt_record_blocks_update(self):
+        from types import SimpleNamespace
+        self.memory.add([1, 0], 0)
+        tag = self.collection.insert.call_args.kwargs["tag"]
+        before = self.net.parameters()
+        self.collection.search.return_value = [SimpleNamespace(id=1, score=1)]
+        for t, data in [("other", "[[1,0],0]"), (tag, "[[1,0],5]"), (tag, "bad")]:
+            self.collection.get.return_value = SimpleNamespace(live=True, title=data, tag=t)
+            with self.assertRaises(ValueError):
+                self.memory.train_step([1, 0], 1)
+        self.assertEqual(before, self.net.parameters())
+
+    def test_empty_memory(self):
+        self.collection.search.return_value = []
+        loss, hits = self.memory.train_step([1, 0], 0)
+        self.assertEqual(hits, [])
+        self.assertGreater(loss, 0)
+
+    def test_interference_head_only(self):
+        import math
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        samples = [axon.ReplaySample(5, (.8, .1), 2, .99),
+                   axon.ReplaySample(7, (.1, .9), 1, .81)]
+        query = [.7, .7]
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                self.memory, "search", return_value=samples) as search:
+            path = Path(folder) / "state.ann"
+            self.net.save(path)
+            before = path.read_bytes()
+            control = axon.load(path)
+            result = self.memory.select(query, 2, k=1, candidates=2, strategy="interference")
+            search.assert_called_once_with(tuple(query), 2)
+            self.net.save(path)
+            self.assertEqual(before, path.read_bytes())
+            self.assertEqual(result[0].id, 7)
+            self.assertEqual(result[0].score, .81)
+            # 2 inputs * 4 hidden units + 4 biases precede the trainable head.
+            a = self.net.gradients([query], [2])[12:]
+            b = self.net.gradients([[.1, .9]], [1])[12:]
+            expected = sum(x*y for x, y in zip(a, b)) / (math.hypot(*a)*math.hypot(*b))
+            self.assertAlmostEqual(result[0].gradient_cosine, expected, places=13)
+            loss, chosen = self.memory.train_step(query, 2, k=1, candidates=2,
+                                                  strategy="interference", lr=.03)
+            self.assertEqual(chosen, result)
+            self.assertEqual(loss, control.train_batch([query, [.1, .9]], [2, 1], lr=.03))
+            self.assertEqual(self.net.parameters(), control.parameters())
+
+    def test_selection_arguments(self):
+        for args in [dict(k=True), dict(k=0), dict(candidates=1), dict(candidates=1001),
+                     dict(candidates=True), dict(strategy="unknown")]:
+            with self.assertRaises(ValueError):
+                self.memory.select([1, 0], 1, **dict({"strategy": "interference"}, **args))
+        with self.assertRaises(ValueError):
+            self.memory.select([1, 0], 1, candidates=4)
+        self.collection.search.assert_not_called()
+
+    def test_interference_empty_and_frozen(self):
+        self.collection.search.return_value = []
+        self.assertEqual(self.memory.select([1, 0], 1, strategy="interference"), [])
+        self.net.freeze(-1)
+        with self.assertRaises(ValueError):
+            self.memory.select([1, 0], 1, strategy="interference")
+
+    def test_zero_direction_and_ties(self):
+        from unittest.mock import Mock, patch
+        samples = [axon.ReplaySample(i, (1., .2), 0, .9) for i in (3, 2, 1)]
+        model = Mock()
+        model.trainable_parameter_count.return_value = 2
+        with patch.object(self.memory, "search", return_value=samples), patch.object(
+                self.memory, "model", model):
+            model.gradients.return_value = [0, 0]
+            self.assertEqual(self.memory.select([1, 0], 1, strategy="interference"), samples[:2])
+            model.gradients.side_effect = [[1, 0], [0, 0], [1, 0], [1, 0]]
+            ranked = self.memory.select([1, 0], 1, k=4, strategy="interference")
+            self.assertEqual([s.id for s in ranked], [2, 1, 3])
+            self.assertIsNone(ranked[-1].gradient_cosine)

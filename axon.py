@@ -66,3 +66,7 @@ def Sequential(layers, *, seed=42, loss=None):
 from _axon_data import Dataset, Classifier, Regressor, load
 
 __all__ += ["Dataset", "Classifier", "Regressor"]
+
+from _axon_replay import ReplayMemory, ReplaySample
+
+__all__ += ["ReplayMemory", "ReplaySample"]

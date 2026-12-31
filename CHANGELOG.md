@@ -2,6 +2,13 @@
 
 ## 1.1.0 (unreleased)
 
+- Added optional interference-aware replay and a read-only selection preview.
+- Added ReplayMemory for optional Ket-backed retrieval and supervised replay across restarts.
+- Reuse native training buffers across updates and add clear_workspace() for explicit release.
+- Added dense layer freezing, trainable parameter counts and frozen checkpoint support.
+- Added parameter_count(), parameters() and deterministic gradients() for inspecting dense networks.
+- Added native ANN.encode() for hidden activations and ANN.train_batch() for one optimizer step.
+- Added a headless replay example with optional Ket retrieval.
 - Added optional estimator history, callbacks, validation early stopping and fitted summaries.
 - Added a two-ring classification demo with an SVG decision map.
 

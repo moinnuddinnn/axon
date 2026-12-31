@@ -56,6 +56,196 @@ weight_decay is for AdamW only. reset=True resets moments and step.
 predict returns probabilities or regression outputs. save(path) and ax.load(path)
 preserve optimizer and shuffle state across completed epochs.
 
+## Feature extraction and incremental updates (development branch)
+
+Use the same native ANN instance across updates. Classifier.fit creates a
+fresh network. For class-incremental classification, choose a fixed output
+width for all classes and keep the input preprocessing and label IDs stable.
+
+```python
+import axon
+
+net = axon.ANN([2, 8, 4, 3], activation="tanh", task="multiclass", seed=42)
+X = [[1, 0], [0, 1]]
+loss = net.train_batch(X, [0, 1], optimizer="adam", lr=.003)
+keys = net.encode(X)            # two rows of width 4
+early = net.encode(X, layer=0) # two rows of width 8
+net.train_batch([[.7, .7], X[0]], [2, 0])
+```
+
+- `encode(X, layer=-1)` returns a list of lists even for a one-unit layer.
+  Only hidden dense layers count. Python indices begin at 0 and accept
+  negatives from the end. Input, Dropout declarations and the output head
+  are excluded. A network with no hidden layers raises ValueError.
+  Inference stops at the requested activation, disables dropout and leaves
+  the RNG and optimizer unchanged. Embeddings are not normalized. Check for
+  zero vectors before cosine indexing. Recompute stored keys after training
+  changes the encoder or use a separate frozen snapshot for retrieval.
+- `train_batch(X, y, *, lr, optimizer, clip_norm, decay, weight_decay, reset)`
+  accepts the same optional optimizer keywords as train. It performs exactly
+  one shuffled full-batch step and returns the mean loss before the update.
+  The regular train batch size is preserved. Other optimizer settings persist.
+  Changing optimizer or passing reset=True resets the optimizer state.
+  This convenience method reuses the existing training and allocation path.
+- The example in [examples/replay.py](../examples/replay.py) selects two old
+  examples, then trains on the original inputs and labels alongside a new
+  example. Run `python examples/replay.py` after installing this checkout.
+  The optional `--ket` mode requires the [Ket SDK](https://github.com/moinnuddinnn/ket/tree/main/python)
+  and a local server on port 8080. Each invocation creates a new persistent
+  demo collection. Use a disposable server working directory.
+
+## Parameter and gradient inspection (development branch)
+
+```python
+import axon
+
+net = axon.ANN([2, 8, 3], activation="tanh", task="multiclass", seed=42)
+weights = net.parameters()
+gradient = net.gradients([[1, .1], [.1, 1]], [0, 1])
+assert len(weights) == len(gradient) == net.parameter_count() == 51
+```
+
+- `parameter_count()` counts all scalar weights and biases, excluding optimizer
+  buffers. It does not copy the parameter vector.
+- `parameters()` returns a flat list of Python floats. Each dense layer contributes
+  its weight matrix in row-major order (outputs × inputs), then its biases.
+  With the example above, the first 16 entries are input weights, the next 8
+  are hidden biases, then 24 output weights and 3 output biases.
+- `gradients(X, y)` returns a new list in the same order, containing the
+  derivative of mean batch loss with dropout disabled. No clipping, weight
+  decay or optimizer transformation is applied. With an unresolved auto task
+  the loss is inferred for this call only. Choose an explicit task for replay.
+  Inputs and targets follow the same conventions as train. Pass a one-row
+  batch for one example's gradient. This call allocates scratch space for all
+  rows, so use small batches for large networks.
+
+Both lists are independent copies. Editing them has no effect on the model.
+Inspection leaves parameters, optimizer state and RNG unchanged.
+
+Run `python examples/interference.py` after installing this checkout. A negative
+gradient dot product means a sufficiently small plain SGD step on the new
+example would increase the old loss to first order. Cosine measures direction
+only. The example does not predict the actual loss change under Adam or
+establish that gradient-based replay reduces forgetting.
+
+## Persistent replay with Ket
+
+Install the optional Ket Python client from your local Ket checkout and run
+its server on localhost port 8080. From an installed AXON checkout run
+
+```sh
+demo=$(mktemp -d)
+python examples/replay_memory.py "$demo"
+python examples/replay_memory.py "$demo"
+```
+
+The first process saves a checkpoint and namespace in the demo directory.
+The second recovers examples from Ket, updates the head and saves the model.
+Keep Ket's data directory across restarts. Each fresh demo creates a persistent
+collection. Use only trusted local data and a dedicated directory.
+
+```python
+# For a trained two-input multiclass model with one hidden layer
+net.freeze(0)
+memory = axon.ReplayMemory(net, "trial1", create=True)
+record_id = memory.add([1, .1], 0)
+net.save("trial.ann")
+
+# Later
+net = axon.load("trial.ann")
+memory = axon.ReplayMemory(net, "trial1")
+loss, samples = memory.train_step([.7, .7], 2, k=2, lr=.01)
+```
+
+Use binary or multiclass models with all hidden layers frozen. Use a new
+namespace when preprocessing or label meanings change. The collection name
+includes a fingerprint of the topology, task, hidden activations and hidden
+parameters. Each operation checks the encoder, costing a pass over its weights.
+An encoder change requires repopulating a new collection.
+
+Ket stores a normalized embedding and plaintext JSON input/label pair in each
+record's title. The tag identifies the encoder. Keep inputs small enough for
+Ket's 1 MiB request limit. No retention limit or deduplication is applied.
+Use search(features, k) for ranked samples alone. train_step mixes the current
+row with up to k neighbors, returns pre-update loss and samples, and never
+inserts automatically. Call add explicitly after retrieval to retain a row.
+Retrieval uses one search plus one read per hit. Use a single writer.
+Checkpoint saves and Ket writes are separate operations.
+
+### Interference-aware replay
+
+Run `python examples/interference_replay.py "$demo"` with the directory from
+the persistent replay example and the same Ket server. The example updates
+an in-memory model once and leaves the saved checkpoint and records intact.
+
+```python
+options = dict(strategy="interference", candidates=8, k=2)
+preview = memory.select([.7, .7], 2, **options)
+loss, samples = memory.train_step([.7, .7], 2, **options)
+```
+
+Both calls default to similarity. select previews the decision without training.
+For interference, Ket first retrieves a similarity shortlist (default 4 times k,
+capped at 1000). Choose a candidate count between k and 1000. AXON computes the current
+example's gradient and one per candidate, comparing only the trainable output
+weights and biases. ReplaySample.score retains Ket similarity. gradient_cosine
+is the cosine between the two output gradients. Smaller values rank first,
+with ties in Ket order. A zero candidate gradient goes last. A zero current
+gradient falls back to similarity. Undefined or uncomputed cosines are None.
+Selection still fills up to k slots if all gradients agree.
+
+A negative dot product predicts an increase in the old example's loss for
+a sufficiently small plain SGD step on the current example alone. Cosine
+ignores magnitude. Actual mixed batches and adaptive optimizers can behave
+differently. Evaluate forgetting separately on held-out data. Searching
+only a shortlist can miss conflicting examples outside it.
+
+
+## Training workspace
+
+Each model caches native activations, deltas, parameter gradients and shuffle
+indices across train and train_batch calls. Batch buffers grow to the largest
+effective batch and the shuffle buffer to the largest row count. Growth may
+temporarily hold old and new buffers together. Use `net.clear_workspace()`
+between calls to release the cache after large jobs. The next update rebuilds
+it automatically. This leaves weights, optimizer state and RNG intact.
+Checkpoints exclude the cache. Python input conversion, separate gradient
+inspection and optimizer resets can still allocate.
+
+Rebuild native consumers against the updated Axon struct. Do not train the
+same instance concurrently. Native callers can use axon_clear_workspace
+between updates. axon_free releases all buffers.
+
+On Linux with GNU ld, measure direct native calloc calls and CPU time from
+the repository root. The benchmark uses 100,000 steps after one warmup,
+a 2–8–1 network and three rows. Timings depend on the machine.
+
+```sh
+gcc -O3 -std=c17 verification/workspace.c axon_core.c matrix.c optimizer.c -lm -Wl,--wrap=calloc -o /tmp/axon-workspace
+/tmp/axon-workspace
+```
+
+## Freezing dense layers
+
+Run `python examples/frozen_encoder.py` to adapt a classifier after reloading a checkpoint.
+For a network with one hidden layer, call `net.freeze(0)` before training the head.
+Inspect `net.frozen_layers()` and `net.trainable_parameter_count()`.
+Call `net.unfreeze(0)` to resume training both layers.
+
+Indices count dense layers from zero, including the output (-1). Dropout has no
+index. To keep Ket keys stable, freeze every layer through the one used by
+`encode` and keep preprocessing fixed. Recompute keys if the encoder changes.
+Stable keys alone do not guarantee stable predictions.
+
+Frozen layers disable their own dropout and skip clipping, updates and weight
+decay. Backpropagation still reaches earlier layers. Inspection via `gradients`
+returns the full gradient. Training requires at least one trainable layer.
+Optimizer moments pause while the global step continues. Changing optimizers
+or explicitly resetting state still resets the optimizer.
+
+Frozen checkpoints use ANN4 and require a reader with freezing support.
+Unfrozen saves still use ANN3. Older ANN1–3 files load with no layers frozen.
+
 ## Monitoring training (1.1 development version)
 
 ```python

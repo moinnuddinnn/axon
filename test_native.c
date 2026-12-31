@@ -13,6 +13,12 @@ int main(void) {
     for (int i=0; i<4; ++i) {
         double *out = axon_forward(&net, x+2*i, scratch);
         assert(out && fabs(out[0]-y[i]) < 0.01);
+        double prefix[10];
+        double *hidden = axon_encode(&net, x+2*i, prefix, 1);
+        assert(hidden == prefix + 2);
+        for (int j=0; j<8; j++) assert(hidden[j] == scratch[2+j]);
+        assert(!axon_encode(&net, x+2*i, prefix, 0));
+        assert(!axon_encode(&net, x+2*i, prefix, 2));
     }
     net.p[net.np-1] = 1000;
     assert(axon_train(&net,x,y,1,1,0.01,1,0,NULL,&loss) == AX_OK);

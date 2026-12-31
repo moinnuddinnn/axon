@@ -1,5 +1,7 @@
 # AXON
 
+**Development preview** · [Extract hidden vectors and train one replay batch](docs/API.md#feature-extraction-and-incremental-updates-development-branch). Install this checkout with `python -m pip install .` to try [the headless example](examples/replay.py).
+
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/moinnuddinnn/axon/blob/main/LICENSE)
@@ -213,3 +215,13 @@ a fixed dropout mask. Add -DAXON_SCALAR to disable explicit AVX2 dispatch.
 ## Project links
 
 [Changelog](https://github.com/moinnuddinnn/axon/blob/main/CHANGELOG.md) · [Contributing](https://github.com/moinnuddinnn/axon/blob/main/CONTRIBUTING.md) · [Security](https://github.com/moinnuddinnn/axon/blob/main/SECURITY.md) · [MIT license](https://github.com/moinnuddinnn/axon/blob/main/LICENSE)
+
+## Continual learning experiment
+
+See the [four-strategy forgetting benchmark](docs/forgetting.md) for the protocol, per-seed results and reproduction commands.
+
+[Split MNIST subset](docs/split_mnist.md) compares four strategies across five digit pairs and two replay budgets.
+
+[Trainable encoder comparison](docs/encoder.md) tests refreshed replay keys against the frozen Split MNIST controls.
+
+[Replay memory experiment](docs/retention.md) compares reservoir retention and class-balanced replay batches.

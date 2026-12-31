@@ -13,8 +13,16 @@ typedef struct {
 } AxOptions;
 
 typedef struct {
+    double *a, *d, *g;
+    ptrdiff_t *order;
+    ptrdiff_t batch, rows;
+    int busy;
+} AxWorkspace;
+
+typedef struct {
     AxOptions options;
     uint64_t step;
+    uint32_t frozen; /* Bit 0 covers the first dense layer, including biases. */
     double *moments; /* first moment followed by squared-gradient accumulator */
 
     int n, act, task;              /* n = number of layers incl. input */
@@ -24,7 +32,22 @@ typedef struct {
     ptrdiff_t off[MAXL], np;      /* parameter offsets and count */
     double *p;                     /* all weights and biases */
     uint64_t rng;
+    AxWorkspace work;
 } Axon;
+
+void axon_clear_workspace(Axon *s);
+
+static inline int axon_frozen(const Axon *s, int layer) {
+    return (s->frozen >> (layer - 1)) & 1u;
+}
+
+static inline ptrdiff_t axon_layer_end(const Axon *s, int layer) {
+    return layer + 1 == s->n ? s->np : s->off[layer + 1];
+}
+
+static inline int axon_all_frozen(const Axon *s) {
+    return s->frozen == ((1u << (s->n - 1)) - 1u);
+}
 
 enum { AX_OK, AX_INVALID, AX_MEMORY, AX_STOP, AX_NUMERIC };
 typedef int (*AxonProgress)(int epoch, double loss);
@@ -32,9 +55,16 @@ typedef int (*AxonProgress)(int epoch, double loss);
 int axon_init(Axon *s, const int *sizes, int n, int act, int task, uint64_t seed);
 int axon_prepare(Axon *s, AxOptions opts, int reset);
 int axon_update(Axon *s, double *gradient, ptrdiff_t count);
+/* Gradient of mean loss without dropout or optimizer transforms.
+   Supply a separate output array of s->np doubles, in s->p order. */
+int axon_gradients(const Axon *s, const double *X, const double *y,
+                   ptrdiff_t rows, double *gradient);
 void axon_free(Axon *s);
 /* Scratch contains sum(size) doubles. Result aliases its final layer. */
 double *axon_forward(Axon *s, const double *x, double *scratch);
+/* Hidden layers 1..n-2, counting the input as 0. Scratch must hold the
+   input and all activations through layer. Result aliases scratch. */
+double *axon_encode(Axon *s, const double *x, double *scratch, int layer);
 /* Dense row-major inputs and targets. Callback epoch 0 polls for cancellation. */
 int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows,
                int epochs, AxOptions opts, int reset, int verbose,
