@@ -520,3 +520,28 @@ class FreezeTests(unittest.TestCase):
                 path.write_bytes(bad)
                 with self.assertRaises(ValueError):
                     axon.load(path)
+
+
+class WorkspaceTests(unittest.TestCase):
+    def test_reuse_matches_fresh_buffers(self):
+        cached, fresh = ReplayTests().network(), ReplayTests().network()
+        for n, batch in [(1, 1), (4, 3), (2, 2), (4, 4), (3, 1)] * 4:
+            fresh.clear_workspace()
+            losses = [net.train(ReplayTests.X[:n], ReplayTests.y[:n], epochs=2,
+                                batch=batch) for net in (cached, fresh)]
+            self.assertEqual(losses[0], losses[1])
+            self.assertEqual(cached.parameters(), fresh.parameters())
+
+    def test_clear_preserves_checkpoint(self):
+        from pathlib import Path
+        import tempfile
+        net = ReplayTests().network()
+        net.train_batch(ReplayTests.X, ReplayTests.y)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "net.ann"
+            net.save(path)
+            before = path.read_bytes()
+            net.clear_workspace()
+            net.clear_workspace()
+            net.save(path)
+            self.assertEqual(path.read_bytes(), before)

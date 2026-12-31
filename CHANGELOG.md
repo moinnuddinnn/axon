@@ -2,6 +2,7 @@
 
 ## 1.1.0 (unreleased)
 
+- Reuse native training buffers across updates and add clear_workspace() for explicit release.
 - Added dense layer freezing, trainable parameter counts and frozen checkpoint support.
 - Added parameter_count(), parameters() and deterministic gradients() for inspecting dense networks.
 - Added native ANN.encode() for hidden activations and ANN.train_batch() for one optimizer step.

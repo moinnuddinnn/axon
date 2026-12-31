@@ -13,6 +13,13 @@ typedef struct {
 } AxOptions;
 
 typedef struct {
+    double *a, *d, *g;
+    ptrdiff_t *order;
+    ptrdiff_t batch, rows;
+    int busy;
+} AxWorkspace;
+
+typedef struct {
     AxOptions options;
     uint64_t step;
     uint32_t frozen; /* Bit 0 covers the first dense layer, including biases. */
@@ -25,7 +32,10 @@ typedef struct {
     ptrdiff_t off[MAXL], np;      /* parameter offsets and count */
     double *p;                     /* all weights and biases */
     uint64_t rng;
+    AxWorkspace work;
 } Axon;
+
+void axon_clear_workspace(Axon *s);
 
 static inline int axon_frozen(const Axon *s, int layer) {
     return (s->frozen >> (layer - 1)) & 1u;

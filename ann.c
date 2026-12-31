@@ -455,6 +455,16 @@ done:
     return result;
 }
 
+static PyObject *ann_clear_workspace(ANN *s, PyObject *unused) {
+    (void)unused;
+    if (s->core.work.busy) {
+        PyErr_SetString(PyExc_RuntimeError, "training in progress");
+        return NULL;
+    }
+    axon_clear_workspace(&s->core);
+    Py_RETURN_NONE;
+}
+
 static PyObject *set_frozen(ANN *s, PyObject *arg, int freeze) {
     if (!PyLong_Check(arg) || PyBool_Check(arg)) {
         PyErr_SetString(PyExc_TypeError, "expected a dense layer index");
@@ -511,6 +521,7 @@ static PyObject *ann_trainable_count(ANN *s, PyObject *unused) {
 static PyMethodDef methods[] = {
     {"freeze", (PyCFunction)ann_freeze, METH_O, "Freeze a dense layer by index, including biases."},
     {"unfreeze", (PyCFunction)ann_unfreeze, METH_O, "Enable updates for a dense layer."},
+    {"clear_workspace", (PyCFunction)ann_clear_workspace, METH_NOARGS, "Release cached training buffers."},
     {"frozen_layers", (PyCFunction)ann_frozen_layers, METH_NOARGS, "List frozen dense indices."},
     {"trainable_parameter_count", (PyCFunction)ann_trainable_count, METH_NOARGS,
      "Count unfrozen weights and biases."},

@@ -11,7 +11,57 @@ static double rnd(Axon *s) {        /* xorshift, uniform in [0,1) */
     return (double)(x >> 11) / 9007199254740992.0;
 }
 
+void axon_clear_workspace(Axon *s) {
+    if (!s || s->work.busy) return;
+    free(s->work.a);
+    free(s->work.d);
+    free(s->work.g);
+    free(s->work.order);
+    s->work = (AxWorkspace){0};
+}
+
+/* Stage only the buffers that must grow. On failure keep the old capacity. */
+static int reserve_workspace(Axon *s, ptrdiff_t batch, ptrdiff_t rows, ptrdiff_t width) {
+    AxWorkspace *w = &s->work;
+    double *a = NULL, *d = NULL, *g = NULL;
+    ptrdiff_t *order = NULL;
+    if (batch > w->batch) {
+        a = ax_alloc(batch, width).data;
+        d = ax_alloc(batch, width).data;
+        if (!a || !d) goto failed;
+    }
+    if (!w->g) {
+        g = calloc(s->np, sizeof(double));
+        if (!g) goto failed;
+    }
+    if (rows > w->rows) {
+        order = calloc(rows, sizeof(ptrdiff_t));
+        if (!order) goto failed;
+    }
+    if (a) {
+        free(w->a);
+        free(w->d);
+        w->a = a;
+        w->d = d;
+        w->batch = batch;
+    }
+    if (g) w->g = g;
+    if (order) {
+        free(w->order);
+        w->order = order;
+        w->rows = rows;
+    }
+    return AX_OK;
+failed:
+    free(a);
+    free(d);
+    free(g);
+    free(order);
+    return AX_MEMORY;
+}
+
 void axon_free(Axon *s) {
+    axon_clear_workspace(s);
     free(s->moments);
     s->moments = NULL;
     free(s->p);
@@ -22,6 +72,7 @@ int axon_init(Axon *s, const int *sizes, int n, int a, int task, uint64_t seed) 
     if (!s || !sizes || n < 2 || n > MAXL || a < TANH || a > SIGMOID ||
         task < AUTO || task > REGRESSION || (task == MULTI && sizes[n-1] < 2) ||
         (task == BINARY && sizes[n-1] != 1)) return AX_INVALID;
+    s->work = (AxWorkspace){0};
     s->options = (AxOptions){AX_ADAM,32,0.01,0,0,0};
     s->step = 0;
     s->frozen = 0;
@@ -269,7 +320,7 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
     double lr = opts.lr;
 
     if (!s || !s->p || !X || !y || !result || rows <= 0 || epochs < 1 ||
-        batch < 1 || axon_all_frozen(s) || !isfinite(lr) || lr <= 0) return AX_INVALID;
+        batch < 1 || s->work.busy || axon_all_frozen(s) || !isfinite(lr) || lr <= 0) return AX_INVALID;
     int status = AX_OK;
     double loss = 0;
     ptrdiff_t total = 0, *order = NULL;
@@ -280,14 +331,15 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
     status = validate_batch(s, X, y, rows, &task);
     if (status != AX_OK) return status;
     ptrdiff_t capacity = rows < batch ? rows : batch;
-    a = ax_alloc(capacity,total).data;
-    d = ax_alloc(capacity,total).data;
-    g = calloc(s->np, sizeof(double));
-
-    order = calloc(rows, sizeof(ptrdiff_t));
-    if (!a || !d || !g || !order) { status = AX_MEMORY; goto done; }
+    status = reserve_workspace(s, capacity, rows, total);
+    if (status != AX_OK) return status;
     status = axon_prepare(s,opts,reset);
-    if (status != AX_OK) goto done;
+    if (status != AX_OK) return status;
+    s->work.busy = 1;
+    a = s->work.a;
+    d = s->work.d;
+    g = s->work.g;
+    order = s->work.order;
     s->task = task;
     for (int e = 0; e < epochs; e++) {
         for (ptrdiff_t i = 0; i < rows; i++) order[i] = i;
@@ -323,6 +375,6 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
     }
     *result = loss;
 done:
-    free(a); free(d); free(g); free(order);
+    s->work.busy = 0;
     return status;
 }

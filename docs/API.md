@@ -128,6 +128,30 @@ example would increase the old loss to first order. Cosine measures direction
 only. The example does not predict the actual loss change under Adam or
 establish that gradient-based replay reduces forgetting.
 
+## Training workspace
+
+Each model caches native activations, deltas, parameter gradients and shuffle
+indices across train and train_batch calls. Batch buffers grow to the largest
+effective batch and the shuffle buffer to the largest row count. Growth may
+temporarily hold old and new buffers together. Use `net.clear_workspace()`
+between calls to release the cache after large jobs. The next update rebuilds
+it automatically. This leaves weights, optimizer state and RNG intact.
+Checkpoints exclude the cache. Python input conversion, separate gradient
+inspection and optimizer resets can still allocate.
+
+Rebuild native consumers against the updated Axon struct. Do not train the
+same instance concurrently. Native callers can use axon_clear_workspace
+between updates. axon_free releases all buffers.
+
+On Linux with GNU ld, measure direct native calloc calls and CPU time from
+the repository root. The benchmark uses 100,000 steps after one warmup,
+a 2–8–1 network and three rows. Timings depend on the machine.
+
+```sh
+gcc -O3 -std=c17 verification/workspace.c axon_core.c matrix.c optimizer.c -lm -Wl,--wrap=calloc -o /tmp/axon-workspace
+/tmp/axon-workspace
+```
+
 ## Freezing dense layers
 
 Run `python examples/frozen_encoder.py` to adapt a classifier after reloading a checkpoint.
