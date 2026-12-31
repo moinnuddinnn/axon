@@ -196,20 +196,9 @@ int axon_train(Axon *s, const double *X, const double *y, ptrdiff_t rows,
     return axon_train_options(s,X,y,rows,epochs,opts,0,verbose,poll,result);
 }
 
-int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows,
-               int epochs, AxOptions opts, int reset, int verbose,
-               AxonProgress poll, double *result) {
-    int batch = opts.batch;
-    double lr = opts.lr;
-
-    if (!s || !s->p || !X || !y || !result || rows <= 0 || epochs < 1 ||
-        batch < 1 || !isfinite(lr) || lr <= 0) return AX_INVALID;
-    int status = AX_OK;
-    double loss = 0;
-    ptrdiff_t total = 0, *order = NULL;
-    double *a, *d, *g;
+static int validate_batch(const Axon *s, const double *X, const double *y,
+                          ptrdiff_t rows, int *resolved) {
     int ni = s->size[0], no = s->size[s->n - 1];
-    for (int l = 0; l < s->n; l++) total += s->size[l];
     if (rows > PTRDIFF_MAX / ni || rows > PTRDIFF_MAX / no) return AX_INVALID;
     for (ptrdiff_t i=0; i<rows*ni; i++) if (!isfinite(X[i])) return AX_INVALID;
     for (ptrdiff_t i=0; i<rows*no; i++) if (!isfinite(y[i])) return AX_INVALID;
@@ -229,6 +218,66 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
             }
         }
     }
+    *resolved = task;
+    return AX_OK;
+}
+
+int axon_gradients(const Axon *s, const double *X, const double *y,
+                   ptrdiff_t rows, double *g) {
+    if (!s || !s->p || !X || !y || !g || rows <= 0) return AX_INVALID;
+    // Borrow weights read-only. Resolve AUTO and disable dropout on the copy.
+    Axon eval = *s;
+    int status = validate_batch(s, X, y, rows, &eval.task);
+    if (status != AX_OK) return status;
+    ptrdiff_t total = 0;
+    for (int l = 0; l < s->n; ++l) {
+        total += s->size[l];
+        eval.dropout[l] = 0;
+    }
+    int ni = s->size[0], no = s->size[s->n - 1];
+    double *a = ax_alloc(rows, total).data;
+    double *d = ax_alloc(rows, total).data;
+    if (!a || !d) { free(a); free(d); return AX_MEMORY; }
+    memcpy(a, X, rows * ni * sizeof(double));
+    ptrdiff_t end = rows * (total - no);
+    double *out = forward(&eval, a, rows, d + end, d + rows * ni);
+    if (!out) { status = AX_NUMERIC; goto done; }
+    for (ptrdiff_t r = 0; r < rows; ++r) {
+        if (!isfinite(loss_and_delta(&eval, no, out + r*no, y + r*no, d + end + r*no))) {
+            status = AX_NUMERIC;
+            goto done;
+        }
+    }
+    status = backward(&eval, a, d, g, end, rows);
+    if (status == AX_OK) {
+        for (ptrdiff_t j = 0; j < s->np; ++j) {
+            g[j] /= rows;
+            if (!isfinite(g[j])) { status = AX_NUMERIC; break; }
+        }
+    }
+done:
+    free(a);
+    free(d);
+    return status;
+}
+
+int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows,
+               int epochs, AxOptions opts, int reset, int verbose,
+               AxonProgress poll, double *result) {
+    int batch = opts.batch;
+    double lr = opts.lr;
+
+    if (!s || !s->p || !X || !y || !result || rows <= 0 || epochs < 1 ||
+        batch < 1 || !isfinite(lr) || lr <= 0) return AX_INVALID;
+    int status = AX_OK;
+    double loss = 0;
+    ptrdiff_t total = 0, *order = NULL;
+    double *a, *d, *g;
+    int ni = s->size[0], no = s->size[s->n - 1];
+    for (int l = 0; l < s->n; l++) total += s->size[l];
+    int task;
+    status = validate_batch(s, X, y, rows, &task);
+    if (status != AX_OK) return status;
     ptrdiff_t capacity = rows < batch ? rows : batch;
     a = ax_alloc(capacity,total).data;
     d = ax_alloc(capacity,total).data;

@@ -6,18 +6,22 @@
 
 /* One full SGD batch returns the pre-update loss. Restore the weights
    and RNG before each perturbation so dropout uses exactly the same mask. */
+static double x[]={.2,.7,-.6,.1,.4,-.2};
+static double labels[]={1,0,1};
+static double classes[]={1,0,0,0,1,0,0,0,1};
+static double targets[]={.2,.5,-.3,.4,.7,-.4};
+
+static const double *target(int task) {
+    return task==BINARY ? labels : task==MULTI ? classes : targets;
+}
+
 static double probe(Axon *s, double *base, uint64_t rng, int index, double step) {
-    double x[]={.2,.7,-.6,.1,.4,-.2};
-    double labels[]={1,0,1};
-    double classes[]={1,0,0,0,1,0,0,0,1};
-    double targets[]={.2,.5,-.3,.4,.7,-.4};
-    const double *y=s->task==BINARY ? labels : s->task==MULTI ? classes : targets;
     memcpy(s->p,base,s->np*sizeof(double));
     s->rng=rng;
     s->p[index]+=step;
     double loss;
     AxOptions options={AX_SGD,3,1,0,0,0};
-    assert(axon_train_options(s,x,y,3,1,options,1,0,NULL,&loss)==AX_OK);
+    assert(axon_train_options(s,x,target(s->task),3,1,options,1,0,NULL,&loss)==AX_OK);
     return loss;
 }
 
@@ -37,6 +41,19 @@ int main(void) {
             uint64_t rng=s.rng;
             probe(&s,base,rng,0,0);
             for (int k=0;k<s.np;k++) grad[k]=base[k]-s.p[k];
+            for (int k=0;k<s.np;k++) {
+                double plus=probe(&s,base,rng,k,1e-5);
+                double minus=probe(&s,base,rng,k,-1e-5);
+                double error=fabs(grad[k]-(plus-minus)/2e-5);
+                assert(error<1e-7);
+                worst=fmax(worst,error);
+                checked++;
+            }
+            /* The inspection API always evaluates without dropout. */
+            memcpy(s.p,base,s.np*sizeof(double));
+            memset(grad,0,sizeof(grad));
+            assert(axon_gradients(&s,x,target(task),3,grad)==AX_OK);
+            s.dropout[1]=0;
             for (int k=0;k<s.np;k++) {
                 double plus=probe(&s,base,rng,k,1e-5);
                 double minus=probe(&s,base,rng,k,-1e-5);

@@ -24,6 +24,8 @@ static int run(int failure) {
     int shape[] = {2,8,1};
     double x[] = {0,0,1,1,1,0}, y[] = {0,0,1}, loss;
     int rc = axon_init(&model,shape,3,TANH,BINARY,42);
+    double gradient[33];
+    if (rc == AX_OK) rc = axon_gradients(&model,x,y,3,gradient);
     for (int k=AX_ADAM; rc==AX_OK && k<=AX_ADAMW; k++) {
         AxOptions opt = {k,2,.01,1,.01,0};
         rc = axon_train_options(&model,x,y,3,2,opt,1,0,NULL,&loss);

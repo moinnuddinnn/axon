@@ -361,3 +361,64 @@ class ReplayTests(unittest.TestCase):
         for key in ("batch", "epochs"):
             with self.assertRaises(TypeError):
                 self.network().train_batch(self.X, self.y, **{key: 2})
+
+
+class InspectionTests(unittest.TestCase):
+    def test_layout_and_copy(self):
+        net = axon.ANN([2, 3, 2], task="regression")
+        self.assertEqual(net.parameter_count(), 17)
+        params = net.parameters()
+        self.assertEqual(len(params), 17)
+        params[0] += 1
+        self.assertNotEqual(params, net.parameters())
+        # Row-major output weights followed by both output biases.
+        linear = axon.ANN([2, 2], task="regression")
+        x = [[2, -3]]
+        a, b = linear.predict(x)[0]
+        self.assertEqual(linear.gradients(X=x, y=[[0, 0]]),
+                         [2*a, -3*a, 2*b, -3*b, a, b])
+
+    def test_gradient_matches_sgd(self):
+        x = [[.2, .7], [-.6, .1], [.4, -.2]]
+        for task, width, y in [("multiclass", 3, [0, 2, 1]),
+                               ("regression", 1, [1., .2, .5]),
+                               ("binary", 1, [1, 0, 1])]:
+            net = axon.ANN([2, 4, width], task=task)
+            before = net.parameters()
+            grads = net.gradients(x, y)
+            self.assertEqual(len(grads), net.parameter_count())
+            net.train_batch(x, y, lr=.05, optimizer="sgd")
+            for old, new, g in zip(before, net.parameters(), grads):
+                self.assertAlmostEqual(old - .05*g, new, places=13)
+
+    def test_unchanged_checkpoint_and_next_step(self):
+        from pathlib import Path
+        import tempfile
+        net = axon.Sequential([axon.Dense(2, 4, "tanh"), axon.Dropout(.4),
+                               axon.Dense(4, 1, "sigmoid")])
+        x, y = [[1, 0], [0, 1]], [1, 0]
+        net.train_batch(x, y, optimizer="adamw", clip_norm=.1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.bin"
+            net.save(path)
+            before = path.read_bytes()
+            control = axon.load(path)
+            self.assertEqual(net.gradients(x, y), net.gradients(x, y))
+            self.assertEqual(net.parameters(), control.parameters())
+            net.save(path)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(net.train_batch(x, y), control.train_batch(x, y))
+            self.assertEqual(net.parameters(), control.parameters())
+
+    def test_auto_and_invalid_inputs(self):
+        net = axon.ANN([2, 2])
+        net.gradients([[1, 2]], [1])
+        with self.assertRaises(RuntimeError):
+            net.predict([[1, 2]])
+        net = axon.ANN([2, 2], task="multiclass")
+        before = net.parameters()
+        for x, y in [([[1]], [0]), ([[1, 2]], [[0, 0]]),
+                     ([[1, 2]], [0, 1]), ([[float("nan"), 1]], [0])]:
+            with self.assertRaises(ValueError):
+                net.gradients(x, y)
+        self.assertEqual(before, net.parameters())

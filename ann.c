@@ -397,7 +397,62 @@ static PyObject *ann_layout(ANN *s, PyObject *unused) {
     return Py_BuildValue("Ns",sizes,task);
 }
 
+static PyObject *copy_vector(const double *values, Py_ssize_t count) {
+    PyObject *result = PyList_New(count);
+    if (!result) return NULL;
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject *value = PyFloat_FromDouble(values[i]);
+        if (!value) { Py_DECREF(result); return NULL; }
+        PyList_SET_ITEM(result, i, value);
+    }
+    return result;
+}
+
+static PyObject *ann_parameter_count(ANN *s, PyObject *unused) {
+    (void)unused;
+    return PyLong_FromSsize_t(s->core.np);
+}
+
+static PyObject *ann_parameters(ANN *s, PyObject *unused) {
+    (void)unused;
+    return copy_vector(s->core.p, s->core.np);
+}
+
+static PyObject *ann_gradients(ANN *s, PyObject *args, PyObject *kw) {
+    static char *keys[] = {"X", "y", NULL};
+    PyObject *xo, *yo, *result = NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "OO:gradients", keys, &xo, &yo))
+        return NULL;
+    Axon *net = &s->core;
+    Py_ssize_t rows, targets;
+    double *x = read_data(xo, net->size[0], &rows, 0);
+    if (!x) return NULL;
+    double *y = read_data(yo, net->size[net->n-1], &targets,
+                          net->task == AUTO || net->task == MULTI);
+    double *g = NULL;
+    if (!y) goto done;
+    if (rows != targets) {
+        PyErr_SetString(PyExc_ValueError, "X and y have different lengths");
+        goto done;
+    }
+    g = PyMem_Calloc(net->np, sizeof(double));
+    if (!g) { PyErr_NoMemory(); goto done; }
+    if (!failed(axon_gradients(net, x, y, rows, g)))
+        result = copy_vector(g, net->np);
+done:
+    PyMem_Free(x);
+    PyMem_Free(y);
+    PyMem_Free(g);
+    return result;
+}
+
 static PyMethodDef methods[] = {
+    {"parameter_count", (PyCFunction)ann_parameter_count, METH_NOARGS,
+     "Return the number of weights and biases."},
+    {"parameters", (PyCFunction)ann_parameters, METH_NOARGS,
+     "Return a flat copy of weights and biases in native order."},
+    {"gradients", (PyCFunction)(void (*)(void))ann_gradients, METH_VARARGS | METH_KEYWORDS,
+     "gradients(X, y) -> mean loss gradients in parameters() order, dropout disabled."},
     {"_layout", (PyCFunction)ann_layout, METH_NOARGS, NULL},
     {"train", (PyCFunction)(void (*)(void))ann_train, METH_VARARGS | METH_KEYWORDS,
      "train(X, y, epochs=1000, lr=0.01, batch=32, verbose=False, *, optimizer, clip_norm, decay, weight_decay, reset) -> final loss"},

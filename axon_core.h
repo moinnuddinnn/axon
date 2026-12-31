@@ -32,6 +32,10 @@ typedef int (*AxonProgress)(int epoch, double loss);
 int axon_init(Axon *s, const int *sizes, int n, int act, int task, uint64_t seed);
 int axon_prepare(Axon *s, AxOptions opts, int reset);
 int axon_update(Axon *s, double *gradient, ptrdiff_t count);
+/* Gradient of mean loss without dropout or optimizer transforms.
+   Supply a separate output array of s->np doubles, in s->p order. */
+int axon_gradients(const Axon *s, const double *X, const double *y,
+                   ptrdiff_t rows, double *gradient);
 void axon_free(Axon *s);
 /* Scratch contains sum(size) doubles. Result aliases its final layer. */
 double *axon_forward(Axon *s, const double *x, double *scratch);

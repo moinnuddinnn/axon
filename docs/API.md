@@ -94,6 +94,40 @@ net.train_batch([[.7, .7], X[0]], [2, 0])
   and a local server on port 8080. Each invocation creates a new persistent
   demo collection. Use a disposable server working directory.
 
+## Parameter and gradient inspection (development branch)
+
+```python
+import axon
+
+net = axon.ANN([2, 8, 3], activation="tanh", task="multiclass", seed=42)
+weights = net.parameters()
+gradient = net.gradients([[1, .1], [.1, 1]], [0, 1])
+assert len(weights) == len(gradient) == net.parameter_count() == 51
+```
+
+- `parameter_count()` counts all scalar weights and biases, excluding optimizer
+  buffers. It does not copy the parameter vector.
+- `parameters()` returns a flat list of Python floats. Each dense layer contributes
+  its weight matrix in row-major order (outputs × inputs), then its biases.
+  With the example above, the first 16 entries are input weights, the next 8
+  are hidden biases, then 24 output weights and 3 output biases.
+- `gradients(X, y)` returns a new list in the same order, containing the
+  derivative of mean batch loss with dropout disabled. No clipping, weight
+  decay or optimizer transformation is applied. With an unresolved auto task
+  the loss is inferred for this call only. Choose an explicit task for replay.
+  Inputs and targets follow the same conventions as train. Pass a one-row
+  batch for one example's gradient. This call allocates scratch space for all
+  rows, so use small batches for large networks.
+
+Both lists are independent copies. Editing them has no effect on the model.
+Inspection leaves parameters, optimizer state and RNG unchanged.
+
+Run `python examples/interference.py` after installing this checkout. A negative
+gradient dot product means a sufficiently small plain SGD step on the new
+example would increase the old loss to first order. Cosine measures direction
+only. The example does not predict the actual loss change under Adam or
+establish that gradient-based replay reduces forgetting.
+
 ## Monitoring training (1.1 development version)
 
 ```python

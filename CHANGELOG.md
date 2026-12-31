@@ -2,6 +2,7 @@
 
 ## 1.1.0 (unreleased)
 
+- Added parameter_count(), parameters() and deterministic gradients() for inspecting dense networks.
 - Added native ANN.encode() for hidden activations and ANN.train_batch() for one optimizer step.
 - Added a headless replay example with optional Ket retrieval.
 - Added optional estimator history, callbacks, validation early stopping and fitted summaries.
