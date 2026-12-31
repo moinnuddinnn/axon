@@ -2,6 +2,7 @@
 
 ## 1.1.0 (unreleased)
 
+- Added paired replay-ratio and memory-capacity sweeps with reference validation.
 - Added full-dataset replay ablations, paired accuracy reports and resource measurements.
 - Added optional hybrid replay with gradient conflict, embedding diversity and class coverage.
 - Added optional interference-aware replay and a read-only selection preview.

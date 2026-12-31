@@ -131,10 +131,33 @@ def greedy(pool, ids, unit, conflict, method):
     return result
 
 
+def replay_indices(group, seed, label, budget):
+    # Preserve Block 12's exact first 40 IDs and nest the larger pools.
+    rng = Random(f"pool:{seed}:{label}")
+    first = rng.sample(group, 40)
+    if budget == 80:
+        return first
+    used = set(first)
+    rest = [i for i in group if i not in used]
+    rng.shuffle(rest)
+    return first + rest[:budget//2-40]
+
+
+def scaled_draw(pool, count, rng):
+    if not pool or type(count) is not int or count < 1:
+        raise ValueError("expected nonempty memory and positive replay count")
+    # Exhaust the pool before starting another independent balanced draw.
+    result = []
+    while len(result) < count:
+        result.extend(balanced_draw(pool, min(len(pool), count-len(result)), rng))
+    return result
+
+
 def run(job):
     import resource
     import sys
-    dataset, seed, method = job
+    dataset, seed, method, *scale = job
+    budget, replay = scale or (80, 16)
     order = ORDERS[(seed-1) % len(ORDERS)]
     net = axon.ANN([784, 16, 10], task="multiclass", activation="tanh", seed=seed)
     rng = Random(f"draw:{seed}")
@@ -148,16 +171,19 @@ def run(job):
         if stage and method != "sequential":
             pool = []
             past = list(map(int, order[:stage*2]))
-            for i in range(80):
+            for i in range(budget):
                 y = past[i % len(past)]
                 pool.append(axon.ReplaySample(i, TRAIN[0][indices[y][i//len(past)]], y, 0.))
         if not stage:
-            indices = [Random(f"pool:{seed}:{y}").sample(group, 40)
+            indices = [replay_indices(group, seed, y, budget)
                        for y, group in enumerate(TRAIN[1])]
         for start in range(0, len(stream), 128):
             batch = [(TRAIN[0][i], y) for i, y in stream[start:start+128]]
             t = perf_counter()
-            extra = choose(net, batch, pool, method, rng) if stage else []
+            if stage and scale:
+                extra = scaled_draw(pool, replay, rng)
+            else:
+                extra = choose(net, batch, pool, method, rng) if stage else []
             u = perf_counter()
             net.train_batch([x for x, _ in batch]+[s.features for s in extra],
                             [y for _, y in batch]+[s.label for s in extra], lr=.003)
@@ -175,7 +201,7 @@ def run(job):
         matrix.append(scores)
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak = rss/(1048576 if sys.platform == "darwin" else 1024)
-    return [dataset, seed, order, method, *metrics(matrix), selection*1000/steps,
+    return [dataset, seed, order, method, *scale, *metrics(matrix), selection*1000/steps,
             update*1000/steps, peak, *(x for row in matrix for x in row)]
 
 
