@@ -15,6 +15,7 @@ typedef struct {
 typedef struct {
     AxOptions options;
     uint64_t step;
+    uint32_t frozen; /* Bit 0 covers the first dense layer, including biases. */
     double *moments; /* first moment followed by squared-gradient accumulator */
 
     int n, act, task;              /* n = number of layers incl. input */
@@ -25,6 +26,18 @@ typedef struct {
     double *p;                     /* all weights and biases */
     uint64_t rng;
 } Axon;
+
+static inline int axon_frozen(const Axon *s, int layer) {
+    return (s->frozen >> (layer - 1)) & 1u;
+}
+
+static inline ptrdiff_t axon_layer_end(const Axon *s, int layer) {
+    return layer + 1 == s->n ? s->np : s->off[layer + 1];
+}
+
+static inline int axon_all_frozen(const Axon *s) {
+    return s->frozen == ((1u << (s->n - 1)) - 1u);
+}
 
 enum { AX_OK, AX_INVALID, AX_MEMORY, AX_STOP, AX_NUMERIC };
 typedef int (*AxonProgress)(int epoch, double loss);

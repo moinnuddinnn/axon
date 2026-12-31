@@ -422,3 +422,101 @@ class InspectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 net.gradients(x, y)
         self.assertEqual(before, net.parameters())
+
+
+class FreezeTests(unittest.TestCase):
+    x, y = [[1, .2], [.1, 1]], [0, 1]
+
+    def model(self):
+        return axon.ANN([2, 4, 2], activation="tanh", task="multiclass", seed=7)
+
+    def test_pause_and_resume(self):
+        for opt in ("sgd", "momentum", "nesterov", "adam", "adamw", "adagrad", "rmsprop"):
+            with self.subTest(optimizer=opt):
+                net = self.model()
+                options = dict(optimizer=opt, weight_decay=.1 if opt == "adamw" else 0)
+                net.train_batch(self.x, self.y, **options)
+                before, keys = net.parameters(), net.encode(self.x)
+                net.freeze(0)
+                self.assertEqual(net.trainable_parameter_count(), 10)
+                net.train(self.x, self.y, epochs=2, **options)
+                net.train_batch(self.x, self.y, **options)
+                self.assertEqual(keys, net.encode(self.x))
+                self.assertEqual(before[:12], net.parameters()[:12])
+                self.assertNotEqual(before[12:], net.parameters()[12:])
+                net.unfreeze(0)
+                net.train_batch(self.x, self.y, **options)
+                self.assertNotEqual(before[:12], net.parameters()[:12])
+
+    def test_middle_backprop(self):
+        net = axon.ANN([2, 3, 4, 1], activation="tanh", task="binary")
+        net.freeze(1)
+        before = net.parameters()
+        net.train_batch(self.x, self.y)
+        after = net.parameters()
+        self.assertNotEqual(before[:9], after[:9])
+        self.assertEqual(before[9:25], after[9:25])
+        self.assertNotEqual(before[25:], after[25:])
+
+    def test_indices(self):
+        net = self.model()
+        with self.assertRaises(TypeError):
+            net.freeze(True)
+        for i in (-3, 2):
+            with self.assertRaises(ValueError):
+                net.freeze(i)
+        grad = net.gradients(self.x, self.y)
+        for i in (-1, 1, 0):
+            net.freeze(i)
+        self.assertEqual(net.frozen_layers(), [0, 1])
+        self.assertEqual(net.trainable_parameter_count(), 0)
+        self.assertEqual(net.gradients(self.x, self.y), grad)
+        with self.assertRaises(ValueError):
+            net.train_batch(self.x, self.y)
+        net.unfreeze(-1)
+        self.assertEqual(net.frozen_layers(), [0])
+
+    def test_clip(self):
+        from math import hypot
+        net = self.model()
+        net.freeze(0)
+        before = net.parameters()
+        g = net.gradients(self.x, self.y)[12:]
+        net.train_batch(self.x, self.y, optimizer="sgd", lr=.1, clip_norm=.001)
+        for a, b, v in zip(before[12:], net.parameters()[12:], g):
+            self.assertAlmostEqual(a - b, .0001 * v / hypot(*g), places=12)
+
+    def test_dropout(self):
+        def run(extra):
+            net = axon.Sequential([axon.Dense(2, 4, "tanh"), *extra,
+                                   axon.Dense(4, 1, "sigmoid")], seed=4)
+            net.freeze(0)
+            net.train_batch(self.x, self.y)
+            return net.parameters()
+        self.assertEqual(run([]), run([axon.Dropout(.8)]))
+
+    def test_resume(self):
+        import tempfile
+        from pathlib import Path
+        net = self.model()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "freeze.ann"
+            net.train_batch(self.x, self.y, optimizer="adamw")
+            net.save(path)
+            self.assertEqual(path.read_bytes()[:4], b"ANN3")
+            self.assertEqual(axon.load(path).frozen_layers(), [])
+            net.freeze(0)
+            net.train_batch(self.x, self.y, optimizer="adamw")
+            net.save(path)
+            other = axon.load(path)
+            self.assertEqual(other.frozen_layers(), [0])
+            for model in (net, other):
+                model.train_batch(self.x, self.y, optimizer="adamw")
+                model.unfreeze(0)
+                model.train_batch(self.x, self.y, optimizer="adamw")
+            self.assertEqual(net.parameters(), other.parameters())
+            raw = path.read_bytes()
+            for bad in (raw[:-1], raw[:-4] + b"\xff"*4):
+                path.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    axon.load(path)

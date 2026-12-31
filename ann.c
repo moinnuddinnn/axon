@@ -215,6 +215,10 @@ static PyObject *train_impl(ANN *s, PyObject *args, PyObject *kw, int single) {
         PyErr_SetString(PyExc_ValueError, "X and y have different lengths");
         goto done;
     }
+    if (axon_all_frozen(&s->core)) {
+        PyErr_SetString(PyExc_ValueError, "all dense layers are frozen");
+        goto done;
+    }
     if (single) {
         if (rows > INT_MAX) {
             PyErr_SetString(PyExc_OverflowError, "batch too large");
@@ -306,7 +310,7 @@ static PyObject *ann_save(ANN *s, PyObject *args) {
     double rates[] = {o.lr, o.clip, o.decay, o.weight_decay};
     uint64_t state[] = {s->core.rng, s->core.step};
     size_t len = 2*(size_t)s->core.np;
-    int ok = fwrite("ANN3", 1, 4, f) == 4 && fwrite(head, sizeof(int), 3, f) == 3
+    int ok = fwrite(s->core.frozen ? "ANN4" : "ANN3", 1, 4, f) == 4 && fwrite(head, sizeof(int), 3, f) == 3
           && fwrite(s->core.size, sizeof(int), s->core.n, f) == (size_t)s->core.n
           && fwrite(s->core.activation, sizeof(int), head[0], f) == (size_t)head[0]
           && fwrite(s->core.dropout, sizeof(double), head[0], f) == (size_t)head[0]
@@ -314,7 +318,8 @@ static PyObject *ann_save(ANN *s, PyObject *args) {
           && fwrite(settings,sizeof settings,1,f) == 1
           && fwrite(rates,sizeof rates,1,f) == 1
           && fwrite(state,sizeof state,1,f) == 1
-          && (!state[1] || fwrite(s->core.moments,sizeof(double),len,f) == len);
+          && (!state[1] || fwrite(s->core.moments,sizeof(double),len,f) == len)
+          && (!s->core.frozen || fwrite(&s->core.frozen,sizeof(uint32_t),1,f) == 1);
     if (fclose(f) || !ok) return PyErr_SetFromErrno(PyExc_OSError);
     Py_RETURN_NONE;
 }
@@ -329,7 +334,7 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
     int head[3];
     ANN *s = (ANN *)ANNType.tp_alloc(&ANNType, 0);
     if (!s) { fclose(f); return NULL; }
-    if (fread(magic, 1, 4, f) != 4 || (memcmp(magic, "ANN1", 4) && memcmp(magic, "ANN2", 4) && memcmp(magic, "ANN3", 4))
+    if (fread(magic, 1, 4, f) != 4 || (memcmp(magic, "ANN1", 4) && memcmp(magic, "ANN2", 4) && memcmp(magic, "ANN3", 4) && memcmp(magic, "ANN4", 4))
         || fread(head, sizeof(int), 3, f) != 3 || head[0] < 2 || head[0] > MAXL
         || head[1] < TANH || head[1] > SIGMOID
         || head[2] < AUTO || head[2] > REGRESSION) goto bad;
@@ -355,7 +360,7 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
     }
     if (fread(s->core.p, sizeof(double), s->core.np, f) != (size_t)s->core.np) goto bad;
     for (Py_ssize_t i=0; i<s->core.np; ++i) if (!isfinite(s->core.p[i])) goto bad;
-    if (!memcmp(magic,"ANN3",4)) {
+    if (!memcmp(magic,"ANN3",4) || !memcmp(magic,"ANN4",4)) {
         int settings[2];
         double rates[4];
         uint64_t state[2];
@@ -372,6 +377,10 @@ static PyObject *ann_load(PyObject *mod, PyObject *args) {
             for (size_t i=0; i<len; ++i)
                 if (!isfinite(m[i]) || (i>=len/2 && m[i]<0)) goto bad;
         }
+    }
+    if (!memcmp(magic, "ANN4", 4)) {
+        if (fread(&s->core.frozen, sizeof(uint32_t), 1, f) != 1 ||
+            (s->core.frozen >> (s->core.n - 1))) goto bad;
     }
     if (fgetc(f) != EOF || ferror(f)) goto bad;
     fclose(f);
@@ -446,7 +455,65 @@ done:
     return result;
 }
 
+static PyObject *set_frozen(ANN *s, PyObject *arg, int freeze) {
+    if (!PyLong_Check(arg) || PyBool_Check(arg)) {
+        PyErr_SetString(PyExc_TypeError, "expected a dense layer index");
+        return NULL;
+    }
+    Py_ssize_t layer = PyLong_AsSsize_t(arg);
+    if (PyErr_Occurred()) return NULL;
+    int count = s->core.n - 1;
+    if (layer < 0) layer += count;
+    if (layer < 0 || layer >= count) {
+        PyErr_SetString(PyExc_ValueError, "select an existing dense layer");
+        return NULL;
+    }
+    uint32_t bit = 1u << layer;
+    if (freeze) s->core.frozen |= bit;
+    else s->core.frozen &= ~bit;
+    Py_RETURN_NONE;
+}
+
+static PyObject *ann_freeze(ANN *s, PyObject *layer) {
+    return set_frozen(s, layer, 1);
+}
+
+static PyObject *ann_unfreeze(ANN *s, PyObject *layer) {
+    return set_frozen(s, layer, 0);
+}
+
+static PyObject *ann_frozen_layers(ANN *s, PyObject *unused) {
+    (void)unused;
+    PyObject *layers = PyList_New(0);
+    if (!layers) return NULL;
+    for (int l = 1; l < s->core.n; ++l) {
+        if (!axon_frozen(&s->core, l)) continue;
+        PyObject *id = PyLong_FromLong(l - 1);
+        if (!id || PyList_Append(layers, id) < 0) {
+            Py_XDECREF(id);
+            Py_DECREF(layers);
+            return NULL;
+        }
+        Py_DECREF(id);
+    }
+    return layers;
+}
+
+static PyObject *ann_trainable_count(ANN *s, PyObject *unused) {
+    (void)unused;
+    ptrdiff_t count = 0;
+    for (int l = 1; l < s->core.n; ++l)
+        if (!axon_frozen(&s->core, l))
+            count += axon_layer_end(&s->core, l) - s->core.off[l];
+    return PyLong_FromSsize_t(count);
+}
+
 static PyMethodDef methods[] = {
+    {"freeze", (PyCFunction)ann_freeze, METH_O, "Freeze a dense layer by index, including biases."},
+    {"unfreeze", (PyCFunction)ann_unfreeze, METH_O, "Enable updates for a dense layer."},
+    {"frozen_layers", (PyCFunction)ann_frozen_layers, METH_NOARGS, "List frozen dense indices."},
+    {"trainable_parameter_count", (PyCFunction)ann_trainable_count, METH_NOARGS,
+     "Count unfrozen weights and biases."},
     {"parameter_count", (PyCFunction)ann_parameter_count, METH_NOARGS,
      "Return the number of weights and biases."},
     {"parameters", (PyCFunction)ann_parameters, METH_NOARGS,

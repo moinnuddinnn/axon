@@ -128,6 +128,27 @@ example would increase the old loss to first order. Cosine measures direction
 only. The example does not predict the actual loss change under Adam or
 establish that gradient-based replay reduces forgetting.
 
+## Freezing dense layers
+
+Run `python examples/frozen_encoder.py` to adapt a classifier after reloading a checkpoint.
+For a network with one hidden layer, call `net.freeze(0)` before training the head.
+Inspect `net.frozen_layers()` and `net.trainable_parameter_count()`.
+Call `net.unfreeze(0)` to resume training both layers.
+
+Indices count dense layers from zero, including the output (-1). Dropout has no
+index. To keep Ket keys stable, freeze every layer through the one used by
+`encode` and keep preprocessing fixed. Recompute keys if the encoder changes.
+Stable keys alone do not guarantee stable predictions.
+
+Frozen layers disable their own dropout and skip clipping, updates and weight
+decay. Backpropagation still reaches earlier layers. Inspection via `gradients`
+returns the full gradient. Training requires at least one trainable layer.
+Optimizer moments pause while the global step continues. Changing optimizers
+or explicitly resetting state still resets the optimizer.
+
+Frozen checkpoints use ANN4 and require a reader with freezing support.
+Unfrozen saves still use ANN3. Older ANN1–3 files load with no layers frozen.
+
 ## Monitoring training (1.1 development version)
 
 ```python

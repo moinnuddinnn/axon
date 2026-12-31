@@ -24,6 +24,7 @@ int axon_init(Axon *s, const int *sizes, int n, int a, int task, uint64_t seed) 
         (task == BINARY && sizes[n-1] != 1)) return AX_INVALID;
     s->options = (AxOptions){AX_ADAM,32,0.01,0,0,0};
     s->step = 0;
+    s->frozen = 0;
     s->moments = NULL;
     s->n = n;
     s->act = a;
@@ -81,7 +82,7 @@ static double *forward_until(Axon *s, double *in, ptrdiff_t count,
                                act == RELU ? fmax(z,0) : 1/(1+exp(-z));
                     double scale = 1;
                     if (deriv) {
-                        double rate = s->dropout[l];
+                        double rate = axon_frozen(s, l) ? 0 : s->dropout[l];
                         if (rate) scale = rnd(s) < rate ? 0 : 1/(1-rate);
                         double slope = act == TANH ? 1-v*v :
                                        act == RELU ? (v>0) : v*(1-v);
@@ -268,7 +269,7 @@ int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows
     double lr = opts.lr;
 
     if (!s || !s->p || !X || !y || !result || rows <= 0 || epochs < 1 ||
-        batch < 1 || !isfinite(lr) || lr <= 0) return AX_INVALID;
+        batch < 1 || axon_all_frozen(s) || !isfinite(lr) || lr <= 0) return AX_INVALID;
     int status = AX_OK;
     double loss = 0;
     ptrdiff_t total = 0, *order = NULL;
