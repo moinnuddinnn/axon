@@ -225,3 +225,5 @@ See the [four-strategy forgetting benchmark](docs/forgetting.md) for the protoco
 [Trainable encoder comparison](docs/encoder.md) tests refreshed replay keys against the frozen Split MNIST controls.
 
 [Replay memory experiment](docs/retention.md) compares reservoir retention and class-balanced replay batches.
+
+[Hybrid replay](docs/hybrid.md) combines gradient conflict, embedding diversity and class coverage.

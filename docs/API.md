@@ -201,6 +201,25 @@ differently. Evaluate forgetting separately on held-out data. Searching
 only a shortlist can miss conflicting examples outside it.
 
 
+### Hybrid replay
+
+```python
+options = dict(strategy="hybrid", candidates=16, k=8)
+preview = memory.select(features, label, **options)
+loss, samples = memory.train_step(features, label, **options)
+```
+
+Hybrid uses the same Ket shortlist and output gradients as interference
+replay. It greedily adds one example at a time, rewarding gradient conflict,
+embedding distance from the nearest already selected example and classes
+with fewer selections. Class coverage is a soft preference. Only classes
+present in the shortlist can be selected. The default shortlist has 4k
+entries capped at 1000. Similarity remains the default strategy.
+
+ReplaySample.score remains Ket similarity. gradient_cosine reports the
+gradient comparison when defined. Preview does not update the model.
+See [the selection rule and experiment](hybrid.md) for details.
+
 ## Training workspace
 
 Each model caches native activations, deltas, parameter gradients and shuffle

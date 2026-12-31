@@ -2,6 +2,7 @@
 
 ## 1.1.0 (unreleased)
 
+- Added optional hybrid replay with gradient conflict, embedding diversity and class coverage.
 - Added optional interference-aware replay and a read-only selection preview.
 - Added ReplayMemory for optional Ket-backed retrieval and supervised replay across restarts.
 - Reuse native training buffers across updates and add clear_workspace() for explicit release.

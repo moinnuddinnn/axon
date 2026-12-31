@@ -8,7 +8,7 @@ from statistics import mean, stdev
 from tempfile import TemporaryDirectory
 
 import axon
-from _axon_replay import _rank_suffix
+from _axon_replay import _rank_suffix, _diversify
 from forgetting import METHODS, accuracy, server
 from split_mnist import dataset, pool_for, step, subset
 from summarize_mnist import metrics, read
@@ -52,7 +52,7 @@ class RefreshIndex:
         return ranked
 
 
-def trial(client, seed, train, tests, folder, budget, lr, frozen):
+def trial(client, seed, train, tests, folder, budget, lr, frozen, methods=METHODS):
     first = axon.ANN([784, 32, 10], activation="tanh", task="multiclass", seed=seed)
     x, y = zip(*(train[0]+train[1]))
     first.train(list(x), list(y), epochs=5, batch=16, lr=.003)
@@ -60,7 +60,7 @@ def trial(client, seed, train, tests, folder, budget, lr, frozen):
     head = first.trainable_parameter_count()
     path = folder / "initial.ann"
     first.save(path)
-    models = {m: axon.load(path) for m in METHODS}
+    models = {m: axon.load(path) for m in methods}
     if not frozen:
         for model in models.values():
             model.unfreeze(0)
@@ -73,7 +73,9 @@ def trial(client, seed, train, tests, folder, budget, lr, frozen):
             pool = pool_for(train, seen, budget)
             control = RefreshIndex(pool)
             indexes = {}
-            for m in ("similarity", "interference"):
+            for m in methods:
+                if m in ("random", "sequential"):
+                    continue
                 collection = None
                 if client is not None:
                     collection = client.create_collection(f"refresh_{seed}_{budget}_{task}_{m}", 32)
@@ -82,7 +84,8 @@ def trial(client, seed, train, tests, folder, budget, lr, frozen):
                 batch = stream[i:i+8]
                 rows, labels = map(list, zip(*batch))
                 # Recreate the frozen ordering solely to pair random draws.
-                random_batch = rng.sample(control.search(first, rows), 8)
+                if "random" in models:
+                    random_batch = rng.sample(control.search(first, rows), 8)
                 for method, model in models.items():
                     if method == "sequential":
                         extra = []
@@ -90,8 +93,15 @@ def trial(client, seed, train, tests, folder, budget, lr, frozen):
                         extra = random_batch
                     else:
                         candidates = indexes[method].search(model, rows)
-                        extra = (candidates[:8] if method == "similarity" else
-                                 _rank_suffix(model, rows, labels, candidates[:16], 8, head))
+                        if method == "similarity":
+                            extra = candidates[:8]
+                        elif method == "hybrid":
+                            ranked = _rank_suffix(model, rows, labels, candidates[:16], 16, head)
+                            extra = _diversify(model, ranked, 8)
+                        elif method == "interference":
+                            extra = _rank_suffix(model, rows, labels, candidates[:16], 8, head)
+                        else:
+                            raise ValueError("unknown replay method")
                     step(model, batch, extra, lr)
         for method, model in models.items():
             scores = [accuracy(model, test) for test in tests[:task+1]]
