@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0rc1 (release candidate)
+## 1.1.0 (2027-01-01)
 
 - Added paired replay-ratio and memory-capacity sweeps with reference validation.
 - Added full-dataset replay ablations, paired accuracy reports and resource measurements.

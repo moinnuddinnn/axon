@@ -1,8 +1,6 @@
 # AXON
 
-**AXON 1.1.0rc1** · [Continual learning report](docs/research.md) · [Replay API](docs/API.md#persistent-replay-with-ket) · [Headless example](examples/replay.py)
-
-To test this candidate, install the release branch checkout with `python -m pip install .`. The PyPI command below installs the latest stable release.
+**AXON 1.1.0** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.1.0/examples/replay.py)
 
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
@@ -22,7 +20,7 @@ python -m pip install axon-nn
 
 Install **`axon-nn`** and import **`axon`**. Use a fresh virtual environment
 to avoid conflicts with other packages named `axon` or `ann`.
-Version 1.0.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
+Version 1.1.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
 Windows x86-64 and macOS Apple silicon.
 
 ## Learn XOR in five lines

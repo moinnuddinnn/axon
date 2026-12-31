@@ -1,6 +1,6 @@
 # How replay volume and selection affect forgetting in AXON
 
-**Experimental report · AXON 1.1 release candidate**
+**Experimental report · AXON 1.1.0**
 [Data snapshot](https://github.com/moinnuddinnn/axon/tree/52d9d37f4259883042036f794764627812fccf9c/verification) · [Audit script](../benchmarks/audit_results.py) · [Reproduction instructions](#reproduce-the-analysis)
 
 ## Summary
