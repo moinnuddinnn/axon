@@ -3,6 +3,7 @@
 #include <Python.h>
 #include <math.h>
 #include <stdint.h>
+#include <limits.h>
 
 #include "axon_core.h"
 typedef struct {
@@ -168,7 +169,7 @@ fail:
     return NULL;
 }
 
-static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
+static PyObject *train_impl(ANN *s, PyObject *args, PyObject *kw, int single) {
     static char *keys[] = {"X", "y", "epochs", "lr", "batch", "verbose",
                            "optimizer", "clip_norm", "decay", "weight_decay", "reset", NULL};
     static const char *names[] = {"adam","sgd","momentum","nesterov","adagrad","rmsprop","adamw"};
@@ -177,7 +178,15 @@ static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
     double loss = 0;
     const char *name = NULL;
     AxOptions o = s->core.options;
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|idip$sdddp", keys,
+    int previous_batch = o.batch;
+    if (single) {
+        static char *batch_keys[] = {"X", "y", "lr", "optimizer", "clip_norm",
+                                     "decay", "weight_decay", "reset", NULL};
+        epochs = 1;
+        if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|$dsdddp:train_batch", batch_keys,
+                &Xo,&yo,&o.lr,&name,&o.clip,&o.decay,&o.weight_decay,&reset))
+            return NULL;
+    } else if (!PyArg_ParseTupleAndKeywords(args, kw, "OO|idip$sdddp", keys,
              &Xo,&yo,&epochs,&o.lr,&o.batch,&verbose,&name,&o.clip,&o.decay,&o.weight_decay,&reset))
         return NULL;
     if (name) {
@@ -206,32 +215,50 @@ static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
         PyErr_SetString(PyExc_ValueError, "X and y have different lengths");
         goto done;
     }
+    if (single) {
+        if (rows > INT_MAX) {
+            PyErr_SetString(PyExc_OverflowError, "batch too large");
+            goto done;
+        }
+        o.batch = (int)rows;
+    }
     if (failed(axon_train_options(&s->core, X, y, rows, epochs, o, reset, verbose, progress, &loss)))
         goto done;
     if (!PyErr_Occurred())
         result = PyFloat_FromDouble(loss);
 done:
+    if (single) s->core.options.batch = previous_batch;
     PyMem_Free(X);
     PyMem_Free(y);
     return result;
 }
-static PyObject *ann_predict(ANN *s, PyObject *Xo) {
-    if (s->core.task == AUTO) {
+static PyObject *ann_train(ANN *s, PyObject *args, PyObject *kw) {
+    return train_impl(s, args, kw, 0);
+}
+
+static PyObject *ann_train_batch(ANN *s, PyObject *args, PyObject *kw) {
+    return train_impl(s, args, kw, 1);
+}
+
+static PyObject *infer(ANN *s, PyObject *Xo, int layer) {
+    int hidden = layer < s->core.n - 1;
+    if (!hidden && s->core.task == AUTO) {
         PyErr_SetString(PyExc_RuntimeError, "train first or specify task");
         return NULL;
     }
-    int ni = s->core.size[0], no = s->core.size[s->core.n - 1];
+    int ni = s->core.size[0], no = s->core.size[layer];
     Py_ssize_t rows, total = 0;
-    for (int l = 0; l < s->core.n; l++) total += s->core.size[l];
+    for (int l = 0; l <= layer; l++) total += s->core.size[l];
     double *X = read_data(Xo, ni, &rows, 0);
     if (!X) return NULL;
     double *a = PyMem_Calloc(total, sizeof(double));
     PyObject *res = a ? PyList_New(rows) : PyErr_NoMemory();
     for (Py_ssize_t r = 0; res && r < rows; r++) {
-        double *out = axon_forward(&s->core, X + r * ni, a);
+        double *out = hidden ? axon_encode(&s->core, X + r * ni, a, layer)
+                             : axon_forward(&s->core, X + r * ni, a);
         if (!out) { failed(AX_NUMERIC); Py_CLEAR(res); break; }
         PyObject *item;
-        if (no == 1) item = PyFloat_FromDouble(out[0]);
+        if (!hidden && no == 1) item = PyFloat_FromDouble(out[0]);
         else {
             item = PyList_New(no);
             for (int j = 0; item && j < no; j++) {
@@ -245,6 +272,25 @@ static PyObject *ann_predict(ANN *s, PyObject *Xo) {
     }
     PyMem_Free(a); PyMem_Free(X);
     return res;
+}
+
+static PyObject *ann_predict(ANN *s, PyObject *Xo) {
+    return infer(s, Xo, s->core.n - 1);
+}
+
+static PyObject *ann_encode(ANN *s, PyObject *args, PyObject *kw) {
+    static char *keys[] = {"X", "layer", NULL};
+    PyObject *Xo;
+    int layer = -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "O|i:encode", keys, &Xo, &layer))
+        return NULL;
+    int count = s->core.n - 2;
+    if (layer < 0) layer += count;
+    if (layer < 0 || layer >= count) {
+        PyErr_SetString(PyExc_ValueError, "select an existing hidden layer");
+        return NULL;
+    }
+    return infer(s, Xo, layer + 1);
 }
 
 /* file: magic, {n, act, task}, sizes, weights (same-machine byte order) */
@@ -355,6 +401,10 @@ static PyMethodDef methods[] = {
     {"_layout", (PyCFunction)ann_layout, METH_NOARGS, NULL},
     {"train", (PyCFunction)(void (*)(void))ann_train, METH_VARARGS | METH_KEYWORDS,
      "train(X, y, epochs=1000, lr=0.01, batch=32, verbose=False, *, optimizer, clip_norm, decay, weight_decay, reset) -> final loss"},
+    {"train_batch", (PyCFunction)(void (*)(void))ann_train_batch, METH_VARARGS | METH_KEYWORDS,
+     "train_batch(X, y, **options) -> mean loss before one optimizer step"},
+    {"encode", (PyCFunction)(void (*)(void))ann_encode, METH_VARARGS | METH_KEYWORDS,
+     "encode(X, layer=-1) -> hidden activations with dropout disabled"},
     {"predict", (PyCFunction)ann_predict, METH_O, "predict(X) -> list"},
     {"save", (PyCFunction)ann_save, METH_VARARGS, "save(path)"},
     {NULL, NULL, 0, NULL}

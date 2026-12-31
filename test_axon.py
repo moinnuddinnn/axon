@@ -293,3 +293,71 @@ class MonitoringTests(unittest.TestCase):
         model.fit(data, epochs=2, history=True)
         self.assertIsNone(model.history_[0]["val_loss"])
         self.assertIsNone(model.best_epoch_)
+
+
+class ReplayTests(unittest.TestCase):
+    X = [[0, 0], [1, 0], [0, 1], [1, 1]]
+    y = [0, 1, 1, 0]
+
+    def network(self):
+        return axon.Sequential([
+            axon.Dense(2, 5, "relu"), axon.Dropout(.4),
+            axon.Dense(5, 1, "sigmoid"), axon.Dense(1, 1, "sigmoid")
+        ], seed=15)
+
+    def test_hidden_indices_and_shape(self):
+        net = self.network()
+        first = net.encode(self.X, layer=0)
+        last = net.encode(self.X)
+        self.assertEqual(first, net.encode(self.X, -2))
+        self.assertEqual(last, net.encode(self.X, 1))
+        self.assertEqual([len(row) for row in first], [5] * 4)
+        self.assertTrue(all(v >= 0 for row in first for v in row))
+        self.assertEqual([len(row) for row in last], [1] * 4)
+        self.assertTrue(all(0 < row[0] < 1 for row in last))
+        first[0][0] = -1
+        self.assertNotEqual(first, net.encode(self.X, 0))
+
+    def test_invalid_features(self):
+        net = self.network()
+        for layer in (-3, 2):
+            with self.assertRaises(ValueError):
+                net.encode(self.X, layer)
+        with self.assertRaises(ValueError):
+            axon.ANN([2, 1]).encode(self.X)
+        with self.assertRaises(ValueError):
+            net.encode([[1]])
+        self.assertEqual(len(axon.ANN([2, 3, 1]).encode(self.X)[0]), 3)
+
+    def test_one_step_and_dropout_state(self):
+        for opt in ("sgd", "momentum", "nesterov", "adam", "adamw", "adagrad", "rmsprop"):
+            with self.subTest(optimizer=opt):
+                a, b = self.network(), self.network()
+                for n in (4, 2, 3):
+                    options = dict(lr=.01, optimizer=opt, decay=.1, clip_norm=.5)
+                    self.assertEqual(a.encode(self.X), a.encode(self.X))
+                    loss = a.train_batch(self.X[:n], self.y[:n], **options)
+                    reference = b.train(self.X[:n], self.y[:n], epochs=1, batch=n, **options)
+                    self.assertEqual(loss, reference)
+                    self.assertEqual(a.predict(self.X), b.predict(self.X))
+
+    def test_batch_default_and_resume(self):
+        import tempfile
+        from pathlib import Path
+        a, b = self.network(), self.network()
+        for net in (a, b):
+            net.train(self.X, self.y, epochs=1, batch=2)
+            net.train_batch(self.X, self.y)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "replay.ann"
+            a.save(path)
+            restored = axon.load(path)
+            self.assertEqual(restored.encode(self.X), a.encode(self.X))
+            self.assertEqual(restored.train(self.X, self.y, epochs=1),
+                             b.train(self.X, self.y, epochs=1, batch=2))
+            self.assertEqual(restored.predict(self.X), b.predict(self.X))
+
+    def test_reject_batch_overrides(self):
+        for key in ("batch", "epochs"):
+            with self.assertRaises(TypeError):
+                self.network().train_batch(self.X, self.y, **{key: 2})

@@ -61,8 +61,9 @@ void axon_initialize_weights(Axon *s, const int *he) {
 
 /* activations of all layers live back to back in a */
 /* Each layer occupies a contiguous [count, width] block. */
-static double *forward(Axon *s, double *in, ptrdiff_t count, double *logits, double *deriv) {
-    for (int l=1; l<s->n; ++l) {
+static double *forward_until(Axon *s, double *in, ptrdiff_t count,
+                             double *logits, double *deriv, int last) {
+    for (int l=1; l<=last; ++l) {
         int ni = s->size[l-1], no = s->size[l];
         AxMatrix w = ax_view(s->p + s->off[l], no, ni);
         AxMatrix out = ax_view(in + count*ni, count, no);
@@ -103,6 +104,16 @@ static double *forward(Axon *s, double *in, ptrdiff_t count, double *logits, dou
         in = out.data;
     }
     return in;
+}
+
+static double *forward(Axon *s, double *in, ptrdiff_t count, double *logits, double *deriv) {
+    return forward_until(s, in, count, logits, deriv, s->n - 1);
+}
+
+double *axon_encode(Axon *s, const double *x, double *a, int layer) {
+    if (!s || !s->p || !x || !a || layer < 1 || layer >= s->n - 1) return NULL;
+    memmove(a, x, s->size[0] * sizeof(double));
+    return forward_until(s, a, 1, NULL, NULL, layer);
 }
 
 double *axon_forward(Axon *s, const double *x, double *a) {

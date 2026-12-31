@@ -1,5 +1,7 @@
 # AXON
 
+**Development preview** · [Extract hidden vectors and train one replay batch](docs/API.md#feature-extraction-and-incremental-updates-development-branch). Install this checkout with `python -m pip install .` to try [the headless example](examples/replay.py).
+
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/moinnuddinnn/axon/blob/main/LICENSE)

@@ -2,6 +2,8 @@
 
 ## 1.1.0 (unreleased)
 
+- Added native ANN.encode() for hidden activations and ANN.train_batch() for one optimizer step.
+- Added a headless replay example with optional Ket retrieval.
 - Added optional estimator history, callbacks, validation early stopping and fitted summaries.
 - Added a two-ring classification demo with an SVG decision map.
 

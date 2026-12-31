@@ -35,6 +35,9 @@ int axon_update(Axon *s, double *gradient, ptrdiff_t count);
 void axon_free(Axon *s);
 /* Scratch contains sum(size) doubles. Result aliases its final layer. */
 double *axon_forward(Axon *s, const double *x, double *scratch);
+/* Hidden layers 1..n-2, counting the input as 0. Scratch must hold the
+   input and all activations through layer. Result aliases scratch. */
+double *axon_encode(Axon *s, const double *x, double *scratch, int layer);
 /* Dense row-major inputs and targets. Callback epoch 0 polls for cancellation. */
 int axon_train_options(Axon *s, const double *X, const double *y, ptrdiff_t rows,
                int epochs, AxOptions opts, int reset, int verbose,

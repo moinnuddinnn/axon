@@ -56,6 +56,44 @@ weight_decay is for AdamW only. reset=True resets moments and step.
 predict returns probabilities or regression outputs. save(path) and ax.load(path)
 preserve optimizer and shuffle state across completed epochs.
 
+## Feature extraction and incremental updates (development branch)
+
+Use the same native ANN instance across updates. Classifier.fit creates a
+fresh network. For class-incremental classification, choose a fixed output
+width for all classes and keep the input preprocessing and label IDs stable.
+
+```python
+import axon
+
+net = axon.ANN([2, 8, 4, 3], activation="tanh", task="multiclass", seed=42)
+X = [[1, 0], [0, 1]]
+loss = net.train_batch(X, [0, 1], optimizer="adam", lr=.003)
+keys = net.encode(X)            # two rows of width 4
+early = net.encode(X, layer=0) # two rows of width 8
+net.train_batch([[.7, .7], X[0]], [2, 0])
+```
+
+- `encode(X, layer=-1)` returns a list of lists even for a one-unit layer.
+  Only hidden dense layers count. Python indices begin at 0 and accept
+  negatives from the end. Input, Dropout declarations and the output head
+  are excluded. A network with no hidden layers raises ValueError.
+  Inference stops at the requested activation, disables dropout and leaves
+  the RNG and optimizer unchanged. Embeddings are not normalized. Check for
+  zero vectors before cosine indexing. Recompute stored keys after training
+  changes the encoder or use a separate frozen snapshot for retrieval.
+- `train_batch(X, y, *, lr, optimizer, clip_norm, decay, weight_decay, reset)`
+  accepts the same optional optimizer keywords as train. It performs exactly
+  one shuffled full-batch step and returns the mean loss before the update.
+  The regular train batch size is preserved. Other optimizer settings persist.
+  Changing optimizer or passing reset=True resets the optimizer state.
+  This convenience method reuses the existing training and allocation path.
+- The example in [examples/replay.py](../examples/replay.py) selects two old
+  examples, then trains on the original inputs and labels alongside a new
+  example. Run `python examples/replay.py` after installing this checkout.
+  The optional `--ket` mode requires the [Ket SDK](https://github.com/moinnuddinnn/ket/tree/main/python)
+  and a local server on port 8080. Each invocation creates a new persistent
+  demo collection. Use a disposable server working directory.
+
 ## Monitoring training (1.1 development version)
 
 ```python
