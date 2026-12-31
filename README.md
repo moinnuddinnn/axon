@@ -215,3 +215,7 @@ a fixed dropout mask. Add -DAXON_SCALAR to disable explicit AVX2 dispatch.
 ## Project links
 
 [Changelog](https://github.com/moinnuddinnn/axon/blob/main/CHANGELOG.md) · [Contributing](https://github.com/moinnuddinnn/axon/blob/main/CONTRIBUTING.md) · [Security](https://github.com/moinnuddinnn/axon/blob/main/SECURITY.md) · [MIT license](https://github.com/moinnuddinnn/axon/blob/main/LICENSE)
+
+## Continual learning experiment
+
+See the [four-strategy forgetting benchmark](docs/forgetting.md) for the protocol, per-seed results and reproduction commands.
