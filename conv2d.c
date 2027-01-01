@@ -71,3 +71,52 @@ int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
     }
     return 0;
 }
+
+int ax_conv2d_backward(AxTensor dx, AxTensor dw, const AxTensor *db,
+                       AxTensor x, AxTensor w, AxTensor dy, AxConv2D cfg) {
+    size_t s[4];
+    if (ax_conv2d_shape(x, w, cfg, s) || !valid(dy, 4) ||
+        memcmp(dy.shape, s, sizeof s) || !valid(dx, 4) || !valid(dw, 4) ||
+        memcmp(dx.shape, x.shape, sizeof s) || memcmp(dw.shape, w.shape, sizeof s) ||
+        (db && (!valid(*db, 1) || db->count != s[1])))
+        return -1;
+
+    AxTensor outputs[3] = {dx, dw};
+    if (db) outputs[2] = *db;
+    size_t count = db ? 3 : 2;
+    for (size_t i = 0; i < count; ++i) {
+        AxTensor t = outputs[i];
+        if (overlaps(t, x) || overlaps(t, w) || overlaps(t, dy)) return -1;
+        for (size_t j = 0; j < i; ++j)
+            if (overlaps(t, outputs[j])) return -1;
+    }
+    for (size_t i = 0; i < count; ++i)
+        memset(outputs[i].data, 0, outputs[i].count * sizeof(double));
+
+    const double *upstream = dy.data;
+    for (size_t n = 0; n < s[0]; ++n)
+    for (size_t o = 0; o < s[1]; ++o)
+    for (size_t y = 0; y < s[2]; ++y)
+    for (size_t z = 0; z < s[3]; ++z) {
+        double g = *upstream++;
+        if (db) outputs[2].data[o] += g;
+        for (size_t c = 0; c < x.shape[1]; ++c) {
+            size_t image = n*x.stride[0] + c*x.stride[1];
+            size_t kernel = o*w.stride[0] + c*w.stride[1];
+            for (size_t i = 0; i < w.shape[2]; ++i) {
+                size_t row = y*cfg.stride_h + i;
+                if (row < cfg.pad_h || row - cfg.pad_h >= x.shape[2]) continue;
+                size_t line = image + (row - cfg.pad_h)*x.stride[2];
+                for (size_t j = 0; j < w.shape[3]; ++j) {
+                    size_t col = z*cfg.stride_w + j;
+                    if (col < cfg.pad_w || col - cfg.pad_w >= x.shape[3]) continue;
+                    size_t a = line + (col - cfg.pad_w);
+                    size_t b = kernel + i*w.stride[2] + j;
+                    dx.data[a] += g * w.data[b];
+                    dw.data[b] += g * x.data[a];
+                }
+            }
+        }
+    }
+    return 0;
+}

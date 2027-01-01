@@ -13,3 +13,10 @@ int ax_conv2d_shape(AxTensor x, AxTensor w, AxConv2D cfg, size_t out[4]);
    No allocations. Validation failures leave destination data untouched. */
 int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
                       const AxTensor *bias, AxConv2D cfg);
+
+/* Differentiate sum(forward(x,w,b) * dy). Overwrite dx, dw and optional
+   rank-one db with sums, without averaging. All destinations must be
+   disjoint from one another and from x, w and dy. No allocations.
+   Returns -1 before writing on invalid arguments, otherwise 0. */
+int ax_conv2d_backward(AxTensor dx, AxTensor dw, const AxTensor *db,
+                       AxTensor x, AxTensor w, AxTensor dy, AxConv2D cfg);
