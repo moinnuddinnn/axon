@@ -2,6 +2,7 @@ include axon_core.h
 include matrix.h
 include tensor.h
 include conv2d.h
+include pool2d.h tensor_internal.h
 include test*.py test*.c benchmark.c
 recursive-include examples *.csv *.py
 recursive-include docs *.md *.svg

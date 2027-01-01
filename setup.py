@@ -14,4 +14,4 @@ setup(name="axon-nn", version="1.2.0.dev0", license="MIT", description="Train de
           "Changelog": "https://github.com/moinnuddinnn/axon/blob/main/CHANGELOG.md",
       },
       url="https://github.com/moinnuddinnn/axon", py_modules=["axon", "_axon_data", "_axon_replay"],
-      ext_modules=[Extension("ann", ["ann.c", "axon_core.c", "matrix.c", "tensor.c", "conv2d.c", "optimizer.c"], libraries=libs, extra_compile_args=["/std:c17"] if sys.platform=="win32" else ["-std=c17"])])
+      ext_modules=[Extension("ann", ["ann.c", "axon_core.c", "matrix.c", "tensor.c", "conv2d.c", "pool2d.c", "optimizer.c"], libraries=libs, extra_compile_args=["/std:c17"] if sys.platform=="win32" else ["-std=c17"])])

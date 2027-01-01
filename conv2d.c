@@ -1,13 +1,5 @@
 #include "conv2d.h"
-#include <stdint.h>
-#include <string.h>
-
-static int valid(AxTensor t, size_t rank) {
-    if (t.rank != rank || !t.data) return 0;
-    AxTensor v = ax_tensor_view(t.data, t.count, rank, t.shape);
-    return v.data && v.count == t.count &&
-           !memcmp(v.stride, t.stride, rank * sizeof(size_t));
-}
+#include "tensor_internal.h"
 
 static int extent(size_t n, size_t k, size_t pad, size_t stride, size_t *out) {
     if (!stride || pad > (SIZE_MAX - n) / 2) return -1;
@@ -18,7 +10,7 @@ static int extent(size_t n, size_t k, size_t pad, size_t stride, size_t *out) {
 }
 
 int ax_conv2d_shape(AxTensor x, AxTensor w, AxConv2D cfg, size_t out[4]) {
-    if (!out || !valid(x, 4) || !valid(w, 4) || x.shape[1] != w.shape[1])
+    if (!out || !ax_valid(x, 4) || !ax_valid(w, 4) || x.shape[1] != w.shape[1])
         return -1;
     size_t s[4] = {x.shape[0], w.shape[0]};
     if (extent(x.shape[2], w.shape[2], cfg.pad_h, cfg.stride_h, &s[2]) ||
@@ -33,18 +25,12 @@ int ax_conv2d_shape(AxTensor x, AxTensor w, AxConv2D cfg, size_t out[4]) {
     return 0;
 }
 
-static int overlaps(AxTensor a, AxTensor b) {
-    uintptr_t p = (uintptr_t)a.data, q = (uintptr_t)b.data;
-    return p <= q ? q - p < a.count * sizeof(double)
-                  : p - q < b.count * sizeof(double);
-}
-
 int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
                       const AxTensor *bias, AxConv2D cfg) {
     size_t s[4];
-    if (ax_conv2d_shape(x, w, cfg, s) || !valid(dst, 4) ||
-        memcmp(dst.shape, s, sizeof s) || overlaps(dst, x) || overlaps(dst, w) ||
-        (bias && (!valid(*bias, 1) || bias->count != s[1] || overlaps(dst, *bias))))
+    if (ax_conv2d_shape(x, w, cfg, s) || !ax_valid(dst, 4) ||
+        memcmp(dst.shape, s, sizeof s) || ax_overlaps(dst, x) || ax_overlaps(dst, w) ||
+        (bias && (!ax_valid(*bias, 1) || bias->count != s[1] || ax_overlaps(dst, *bias))))
         return -1;
 
     double *out = dst.data;
@@ -75,10 +61,10 @@ int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
 int ax_conv2d_backward(AxTensor dx, AxTensor dw, const AxTensor *db,
                        AxTensor x, AxTensor w, AxTensor dy, AxConv2D cfg) {
     size_t s[4];
-    if (ax_conv2d_shape(x, w, cfg, s) || !valid(dy, 4) ||
-        memcmp(dy.shape, s, sizeof s) || !valid(dx, 4) || !valid(dw, 4) ||
+    if (ax_conv2d_shape(x, w, cfg, s) || !ax_valid(dy, 4) ||
+        memcmp(dy.shape, s, sizeof s) || !ax_valid(dx, 4) || !ax_valid(dw, 4) ||
         memcmp(dx.shape, x.shape, sizeof s) || memcmp(dw.shape, w.shape, sizeof s) ||
-        (db && (!valid(*db, 1) || db->count != s[1])))
+        (db && (!ax_valid(*db, 1) || db->count != s[1])))
         return -1;
 
     AxTensor outputs[3] = {dx, dw};
@@ -86,9 +72,9 @@ int ax_conv2d_backward(AxTensor dx, AxTensor dw, const AxTensor *db,
     size_t count = db ? 3 : 2;
     for (size_t i = 0; i < count; ++i) {
         AxTensor t = outputs[i];
-        if (overlaps(t, x) || overlaps(t, w) || overlaps(t, dy)) return -1;
+        if (ax_overlaps(t, x) || ax_overlaps(t, w) || ax_overlaps(t, dy)) return -1;
         for (size_t j = 0; j < i; ++j)
-            if (overlaps(t, outputs[j])) return -1;
+            if (ax_overlaps(t, outputs[j])) return -1;
     }
     for (size_t i = 0; i < count; ++i)
         memset(outputs[i].data, 0, outputs[i].count * sizeof(double));
