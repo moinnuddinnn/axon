@@ -14,6 +14,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: gcc -std=c17 -Wall -Wextra -Werror matrix.c test_matrix.c -o /tmp/matrix && /tmp/matrix
+      - run: gcc -std=c17 -O2 -Wall -Wextra -Werror tensor.c test_tensor.c -o /tmp/tensor && /tmp/tensor
       - run: gcc -std=c17 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_native.c -lm -o /tmp/native && /tmp/native
       - run: gcc -std=c17 -O3 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_gradients.c -lm -o /tmp/grad && /tmp/grad
       - run: gcc -std=c17 -O3 -DAXON_SCALAR matrix.c test_matrix.c -o /tmp/scalar && /tmp/scalar
@@ -36,7 +37,7 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1
         run: |
-          for suite in native matrix gradients; do
-            gcc -std=c17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie axon_core.c matrix.c optimizer.c test_$suite.c -lm -o /tmp/check
+          for suite in native matrix gradients tensor; do
+            gcc -std=c17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie axon_core.c matrix.c optimizer.c tensor.c test_$suite.c -lm -o /tmp/check
             /tmp/check
           done
