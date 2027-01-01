@@ -11,6 +11,7 @@ python -I test_installed.py
 cc -std=c17 -Wall -Wextra -Werror test_gradients.c axon_core.c optimizer.c matrix.c -lm -o gradients
 ./gradients
 cc -std=c17 -Wall -Wextra -Werror tensor.c test_tensor.c -o /tmp/axon-tensor && /tmp/axon-tensor
+cc -std=c17 -Wall -Wextra -Werror tensor.c conv2d.c test_conv2d.c -o /tmp/conv && /tmp/conv
 ```
 
 Reinstall after C changes. Add a regression test for bug fixes. For numerical

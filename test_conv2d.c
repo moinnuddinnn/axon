@@ -1,0 +1,73 @@
+#include "conv2d.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+/* Independent scatter reference with signed coordinates and exact dyadic data. */
+static size_t compare(int sh, int sw, int ph, int pw, int with_bias) {
+    int h = (4 + 2*ph - 2)/sh + 1, width = (5 + 2*pw - 3)/sw + 1;
+    AxTensor x = ax_tensor_alloc(4, (size_t[]){2, 2, 4, 5});
+    AxTensor w = ax_tensor_alloc(4, (size_t[]){3, 2, 2, 3});
+    double bias[] = {0.5, -1, 2};
+    AxTensor b = ax_tensor_view(bias, 3, 1, (size_t[]){3});
+    for (int i = 0; i < 80; ++i) x.data[i] = (i%13 - 6)/4.0;
+    for (int i = 0; i < 36; ++i) w.data[i] = (i%11 - 5)/8.0;
+    AxConv2D cfg = {sh, sw, ph, pw};
+    size_t s[4];
+    assert(!ax_conv2d_shape(x, w, cfg, s));
+    assert(s[0]==2 && s[1]==3 && s[2]==(size_t)h && s[3]==(size_t)width);
+    AxTensor dst = ax_tensor_alloc(4, s);
+    double ref[2][3][8][9] = {0};
+    for (int n = 0; n < 2; ++n)
+    for (int o = 0; o < 3; ++o)
+    for (int c = 0; c < 2; ++c)
+    for (int r = 0; r < 4; ++r)
+    for (int k = 0; k < 5; ++k)
+    for (int i = 0; i < 2; ++i)
+    for (int j = 0; j < 3; ++j) {
+        int y = r + ph - i, z = k + pw - j;
+        if (y < 0 || z < 0 || y%sh || z%sw || y/sh >= h || z/sw >= width) continue;
+        ref[n][o][y/sh][z/sw] += x.data[40*n+20*c+5*r+k] * w.data[12*o+6*c+3*i+j];
+    }
+    assert(!ax_conv2d_forward(dst, x, w, with_bias ? &b : NULL, cfg));
+    size_t total = 0;
+    for (int n = 0; n < 2; ++n)
+    for (int o = 0; o < 3; ++o)
+    for (int y = 0; y < h; ++y)
+    for (int z = 0; z < width; ++z)
+        assert(dst.data[total++] == ref[n][o][y][z] + (with_bias ? bias[o] : 0));
+    free(dst.data);
+    free(w.data);
+    free(x.data);
+    return total;
+}
+
+int main(void) {
+    size_t count = 0;
+    for (int sh = 1; sh <= 3; ++sh)
+    for (int sw = 1; sw <= 3; ++sw)
+    for (int ph = 0; ph <= 2; ++ph)
+    for (int pw = 0; pw <= 3; ++pw)
+    for (int b = 0; b <= 1; ++b)
+        count += compare(sh, sw, ph, pw, b);
+
+    double a[] = {1,2,3,4,5}, filter[] = {1,2,3,4}, out[] = {-1};
+    AxTensor x = ax_tensor_view(a, 5, 4, (size_t[]){1,1,2,2});
+    AxTensor w = ax_tensor_view(filter, 4, 4, x.shape);
+    AxTensor d = ax_tensor_view(out, 1, 4, (size_t[]){1,1,1,1});
+    AxConv2D cfg = {1,1,0,0};
+    size_t s[4];
+    assert(ax_conv2d_shape(x, w, (AxConv2D){0,1,0,0}, s));
+    assert(ax_conv2d_shape(x, w, (AxConv2D){1,1,SIZE_MAX,0}, s));
+    assert(ax_conv2d_shape(x, w, (AxConv2D){1,1,0,SIZE_MAX/3}, s));
+    assert(ax_conv2d_shape(d, w, cfg, s));
+    assert(ax_conv2d_shape(x, ax_tensor_reshape(w,4,(size_t[]){1,2,1,2}), cfg, s));
+    assert(ax_conv2d_forward(d,x,w,&x,cfg));
+    assert(ax_conv2d_forward(d,x,d,NULL,cfg));
+    assert(ax_conv2d_forward(ax_tensor_view(a+1,4,4,x.shape),x,d,NULL,cfg));
+    assert(out[0] == -1 && a[1] == 2);
+    assert(!ax_conv2d_forward(d,x,w,NULL,cfg) && out[0] == 30);
+    printf("%zu Conv2D outputs matched across 216 configurations\n", count);
+    return 0;
+}
