@@ -74,3 +74,22 @@ The final partial batch is included. Epoch losses are sample-weighted
 pre-update means. The script reports top-1 accuracy on all 10,000 official
 test images after training. Keep the test split out of hyperparameter tuning.
 Use `--epochs` and `--batch` to override the defaults and report any changes.
+
+## CIFAR-10 RGB baseline
+
+Install the checkout with `python -m pip install .`, then run
+`AXON_NUM_THREADS=4 python benchmarks/cnn_cifar10.py --save cifar10.axon`.
+Omit `--save` to skip writing a checkpoint. The first run downloads the
+[official binary archive](https://www.cs.toronto.edu/~kriz/cifar.html)
+(170 MB) into `~/.cache/axon/cifar10`. Each run checks its SHA-256 digest.
+The loader reads six named files in memory without unpacking files to disk.
+It preserves planar RGB order and maps channel bytes to [-1, 1] on demand.
+
+This CPU baseline uses seed 42, 16 stride-two 3×3 filters with padding one,
+ReLU, 2×2 max pooling, a 64-unit ReLU layer and ten softmax outputs.
+It trains with Adam at 0.002 on all 50,000 training images for three epochs
+with batches of 128, including the partial batch. Use `--epochs` and
+`--batch` to override these settings. There is no data augmentation.
+Reported loss is the sample-weighted pre-update mean. Top-1 accuracy uses
+the separate 10,000-image test batch only after training. Use a validation
+split from training data for any tuning.
