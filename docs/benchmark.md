@@ -93,3 +93,24 @@ with batches of 128, including the partial batch. Use `--epochs` and
 Reported loss is the sample-weighted pre-update mean. Top-1 accuracy uses
 the separate 10,000-image test batch only after training. Use a validation
 split from training data for any tuning.
+
+## RGB numerical parity
+
+In a separate verification environment with this checkout installed and
+CPU PyTorch 2.16.0, run `python verification/cnn_threads.py`. PyTorch is
+only needed for verification. The reference runs single-threaded in float64.
+The AXON checks request 1, 2 and 4 threads on 32×32 RGB batches of 11
+(stride one) and 41 (stride two). Both shapes exceed the four-thread work
+threshold. Compare convolution with ReLU and gradients for inputs, weights
+and biases. The gradients use AXON's serial backward pass.
+
+A second check compares three AdamW updates with batch normalization at
+thread limits 1 and 4. It checks loss, parameters, running means and variances,
+and inference probabilities after each update. Both AXON models reload from
+disk before update three while the reference continues uninterrupted.
+
+AXON results must agree exactly across the tested thread limits. Against
+PyTorch each value must satisfy absolute error ≤ 1e-11 + 1e-9 × |reference|.
+Counts include repeated comparisons across thread limits. The parity script
+tests numerical behavior. On Linux, `python benchmarks/conv_threads.py --sanitize`
+separately checks native worker launches and simulated launch failure.
