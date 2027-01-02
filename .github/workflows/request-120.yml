@@ -1,0 +1,23 @@
+name: Request AXON 1.2.0 publication
+on:
+  push:
+    branches: [ops/dispatch-1.2.0-258cc1d5]
+permissions: {}
+jobs:
+  request:
+    if: github.event.created && github.run_attempt == 1 && github.repository == 'moinnuddinnn/axon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch the existing verified main release workflow once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "258cc1d534761e42af497f3340f15a9067155e3a"
+          test "$(gh api 'repos/'"$GH_REPO"'/actions/workflows/distribution.yml/runs?event=workflow_dispatch&head_sha=258cc1d534761e42af497f3340f15a9067155e3a' --jq .total_count)" = 0
+          gh workflow run distribution.yml --ref main -f publish=true
