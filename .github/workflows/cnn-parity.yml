@@ -7,6 +7,8 @@ on:
       - 'verification/cnn_parity.py'
       - 'verification/cnn_step.py'
       - 'verification/cnn_threads.py'
+      - 'benchmarks/cpu_compare.py'
+      - 'benchmarks/cnn_cifar10.py'
       - 'verification/conv_threads.c'
       - 'benchmarks/conv_threads.py'
       - 'setup.py'
@@ -44,3 +46,4 @@ jobs:
       - run: python verification/dropout2d.py
       - run: python benchmarks/conv_threads.py --sanitize
       - run: python verification/cnn_threads.py
+      - run: python benchmarks/cpu_compare.py --repeats 1 --out /tmp/cpu.csv
