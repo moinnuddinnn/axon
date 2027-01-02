@@ -1058,3 +1058,24 @@ class Dropout2DTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             axon.Sequential([axon.Conv2D(1,2,1), axon.Flatten(),
                              axon.Dropout2D(.5), axon.Dense(1)])
+
+
+class CNNInputTests(unittest.TestCase):
+    def test_mixed_rows_and_order(self):
+        from _axon_cnn import _batch
+        x = [[[(1, 2), [3, 4]], [range(5, 7), (7, 8)]]]
+        shape, values = _batch(x)
+        self.assertEqual(shape, (1, 2, 2, 2))
+        self.assertEqual(values, list(range(1, 9)))
+        self.assertTrue(all(type(v) is float for v in values))
+
+    def test_invalid_rows(self):
+        from _axon_cnn import _batch
+        for row in ([], [1], [1, 2, 3], "12", b"12", [None, 1], [[1], [2]]):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                _batch([[[[1, 2], row]]])
+
+    def test_oversized_row(self):
+        from _axon_cnn import _batch
+        with self.assertRaisesRegex(ValueError, "batch too large"):
+            _batch([[[range(50_000_001)]]])

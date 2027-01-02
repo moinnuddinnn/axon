@@ -150,3 +150,13 @@ One shared AMD EPYC 9V74 host, Python 3.12.16, AXON 1.3.0.dev0.
 The four-thread PyTorch slowdown and variation between serial AXON inference
 runs warrant repeating on dedicated hardware. CI checks parity and completion
 only. These timings are not performance thresholds.
+
+## CNN input conversion
+
+Run `AXON_NUM_THREADS=1 python benchmarks/cnn_input.py` after installing the
+checkout. This compares the 1.3.0 recursive converter and the current converter
+on the same native build with 64 synthetic RGB images. It checks the flattened
+data, 11 paired SGD losses and final predictions for exact equality. The
+first two updates warm up both models. The remaining nine alternate execution
+order. Reported medians cover input conversion alone and the entire training
+step including conversion. A faster conversion affects only part of the step.

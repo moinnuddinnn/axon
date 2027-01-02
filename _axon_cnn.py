@@ -79,9 +79,6 @@ def _batch(images):
     flat = []
 
     def visit(node, depth):
-        if depth == 4:
-            flat.append(float(node))
-            return
         if isinstance(node, (str, bytes)) or not len(node):
             raise ValueError("expected nonempty NCHW data")
         if len(shape) == depth:
@@ -90,6 +87,11 @@ def _batch(images):
                 raise ValueError("batch too large")
         if len(node) != shape[depth]:
             raise ValueError("ragged NCHW batch")
+        if depth == 3:
+            # Shape is validated through W. Convert a row without a Python
+            # function call per pixel, preserving float() and iteration order.
+            flat.extend(map(float, node))
+            return
         for child in node:
             visit(child, depth+1)
 
