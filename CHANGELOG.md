@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+- Added Adam and AdamW to CNN training, including resumable optimizer state.
+- Added BatchNorm2D and Dropout2D with checkpointed statistics and random state.
+- Added runtime AVX2 dispatch and opt-in POSIX threading for forward convolution.
+- Added full MNIST and CIFAR-10 benchmarks, RGB numerical checks against PyTorch
+  and a Linux comparison of latency, training throughput and peak process memory.
+- Existing version 1 CNN checkpoints remain readable. Use AXON 1.3 for
+  checkpoints containing adaptive optimizer state or the new layers.
+
 ## 1.2.0 (2027-01-02)
 
 - Added native Conv2D, max and average pooling, NCHW tensors and dense input gradients.

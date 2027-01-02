@@ -374,7 +374,7 @@ order and reuse the training arguments. The archive excludes training data
 and Ket records. Reopen the existing collection against the restored model
 before further encoder updates.
 
-### CNN optimizers (1.3 development branch)
+### CNN optimizers (1.3)
 
 ```python
 model.train(images, labels, optimizer="adamw", weight_decay=0.01,
@@ -395,7 +395,7 @@ Adaptive checkpoints store first and second moments and step count in a
 version 2 archive. Use a compatible 1.3 build to load them. Existing version
 1 CNN archives remain readable. Training arguments are supplied on each call.
 
-### BatchNorm2D (1.3 development branch)
+### BatchNorm2D (1.3)
 
 ```python
 from axon import Sequential, Conv2D, BatchNorm2D, MaxPool2D, Flatten, Dense
@@ -415,10 +415,10 @@ last minibatch. A 1×1 feature map therefore needs at least two images.
 Training normalizes with population variance. Running statistics use the
 sample variance and update as (1 − momentum) × old + momentum × batch.
 Prediction, encoding and replay use the stored statistics without updating
-them. Checkpoints preserve statistics and affine parameters. Use the 1.3
-development build when loading models containing this layer.
+them. Checkpoints preserve statistics and affine parameters. Use AXON 1.3
+when loading models containing this layer.
 
-### Spatial dropout (1.3 development branch)
+### Spatial dropout (1.3)
 
 ```python
 from axon import Sequential, Conv2D, BatchNorm2D, Dropout2D, MaxPool2D, Flatten, Dense
@@ -437,5 +437,5 @@ Backward uses the same mask and scale. A rate of zero is an identity.
 Prediction, encoding and Ket replay bypass spatial dropout. A model-local
 generator keeps masks independent of the shuffle sequence. Saving preserves
 its state so a restored model can reproduce the next training call. Use
-the matching development build to read checkpoints with spatial dropout.
+AXON 1.3 to read checkpoints with spatial dropout.
 The existing dense-only Dropout layer remains separate.
