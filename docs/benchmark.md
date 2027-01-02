@@ -114,3 +114,39 @@ PyTorch each value must satisfy absolute error ≤ 1e-11 + 1e-9 × |reference|.
 Counts include repeated comparisons across thread limits. The parity script
 tests numerical behavior. On Linux, `python benchmarks/conv_threads.py --sanitize`
 separately checks native worker launches and simulated launch failure.
+
+## AXON and PyTorch CPU comparison
+
+On Linux, install the checkout and CPU PyTorch 2.16.0 in the same environment.
+Run `python benchmarks/cpu_compare.py --out /tmp/cpu.csv`. No dataset download
+is required. The recorded run is in [cpu.csv](../verification/cpu.csv).
+
+Both engines use float64, the CIFAR-10 architecture above, identical initial
+parameters, synthetic RGB inputs (seed 42) and plain SGD at 0.01. The script
+checks all ten probabilities on one image before training, after one step and
+after the last step, plus the first loss, against single-thread AXON. The
+comparison uses absolute tolerance 1e-11 and relative tolerance 1e-9.
+
+Each engine and thread limit runs in a fresh process. Inputs are prepared in
+the public API's native format (nested lists for AXON and tensors for PyTorch).
+AXON's internal input conversion is timed. Both return Python probabilities.
+After two warmups per operation, report median wall time over nine trials of
+20 single-image calls and throughput from the median of nine batch-64 updates.
+Peak RSS is Linux VmHWM for the whole worker, including imports, data setup,
+inference and training. It is not model size. Thread limits apply to AXON's
+forward convolution and PyTorch's intra-op pool respectively. AXON keeps
+single-image inference serial for this shape.
+
+| Engine | Thread limit | Inference ms | Training images/s | Peak MiB |
+|---|---:|---:|---:|---:|
+| AXON | 1 | 0.672 | 670.2 | 81.3 |
+| AXON | 2 | 0.574 | 584.4 | 81.2 |
+| AXON | 4 | 0.470 | 558.0 | 81.0 |
+| PyTorch | 1 | 0.143 | 5227.3 | 247.9 |
+| PyTorch | 2 | 0.169 | 11544.1 | 248.6 |
+| PyTorch | 4 | 2.594 | 1698.4 | 249.0 |
+
+One shared AMD EPYC 9V74 host, Python 3.12.16, AXON 1.3.0.dev0.
+The four-thread PyTorch slowdown and variation between serial AXON inference
+runs warrant repeating on dedicated hardware. CI checks parity and completion
+only. These timings are not performance thresholds.
