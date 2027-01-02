@@ -20,3 +20,6 @@ int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
    Returns -1 before writing on invalid arguments, otherwise 0. */
 int ax_conv2d_backward(AxTensor dx, AxTensor dw, const AxTensor *db,
                        AxTensor x, AxTensor w, AxTensor dy, AxConv2D cfg);
+
+/* Diagnostic for the validated forward geometry. Zero means scalar only. */
+size_t ax_conv2d_simd_columns(size_t width, size_t kernel, AxConv2D cfg);

@@ -16,6 +16,7 @@ jobs:
       - run: gcc -std=c17 -Wall -Wextra -Werror matrix.c test_matrix.c -o /tmp/matrix && /tmp/matrix
       - run: gcc -std=c17 -O2 -Wall -Wextra -Werror tensor.c test_tensor.c -o /tmp/tensor && /tmp/tensor
       - run: gcc -std=c17 -O2 -Wall -Wextra -Werror tensor.c conv2d.c test_conv2d.c -o /tmp/conv && /tmp/conv
+      - run: python benchmarks/conv_simd.py --sanitize
       - run: gcc -std=c17 -O2 -Wall -Wextra -Werror tensor.c pool2d.c test_pool2d.c -lm -o /tmp/pool && /tmp/pool
       - run: gcc -std=c17 -O2 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c tensor.c conv2d.c pool2d.c dense_bridge.c test_bridge.c -lm -o /tmp/bridge && /tmp/bridge
       - run: gcc -std=c17 -Wall -Wextra -Werror axon_core.c matrix.c optimizer.c test_native.c -lm -o /tmp/native && /tmp/native

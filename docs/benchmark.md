@@ -21,3 +21,19 @@ benchmark or a general speed ranking. Single-thread settings are requested.
 
 Measured locally on Linux x86-64 with CPython 3.12. AXON used the same
 native engine as 0.8. Repeat on your deployment hardware.
+
+## Conv2D forward on CPU
+
+Run `python benchmarks/conv_simd.py` from a checkout with GCC. Use
+`--check` for parity only or `--sanitize` for Linux ASan and UBSan checks.
+The driver builds two versions in a temporary directory, disables floating
+point contraction for byte comparisons and checks both outputs and dispatch
+coverage. Timings are median CPU milliseconds per forward call across seven
+groups of ten calls after warmup, alternating order. All timed kernels use
+3×3 filters with padding one and bias. Shapes are NCHW.
+
+On GCC/Clang x86-64 builds, CPUs with AVX2 compute four interior columns
+at once for horizontal strides one and two. Remaining columns, unsupported
+CPUs and AXON_SCALAR builds use the scalar path. Backpropagation is unchanged.
+A zero SIMD count means the timing compares two scalar paths. These measurements
+exclude Python overhead and do not estimate training speed.
