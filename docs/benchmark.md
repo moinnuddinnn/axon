@@ -56,3 +56,21 @@ On Linux or macOS run `python benchmarks/conv_threads.py` to compare limits
 1, 2 and 4 on a 5×8×31×33 input and 13 filters of size 3×3. The benchmark
 reports median wall time per call across seven groups of ten after warmup,
 including worker creation and joining. Small workloads may stay serial.
+
+## Full MNIST classification
+
+Install this checkout with `python -m pip install .` and run
+`AXON_NUM_THREADS=4 python benchmarks/cnn_full_mnist.py --save mnist.axon`.
+Omit `--save` to skip the checkpoint. The existing `cnn_mnist.py` remains
+a small smoke test. Its results use different examples and training settings.
+
+The full experiment verifies SHA-256 digests before decoding cached IDX files
+in `~/.cache/axon/mnist`. It normalizes bytes to [0, 1] and builds nested
+image lists on demand. Each epoch shuffles 60,000 training samples with the
+model RNG (seed 42). The model uses 16 stride-two 5×5 ReLU filters, 2×2 max
+pooling, a 64-unit ReLU layer and a 10-way softmax. Adam uses 0.002 for four
+epochs and 0.0005 thereafter. Defaults are six epochs and batch size 128.
+The final partial batch is included. Epoch losses are sample-weighted
+pre-update means. The script reports top-1 accuracy on all 10,000 official
+test images after training. Keep the test split out of hyperparameter tuning.
+Use `--epochs` and `--batch` to override the defaults and report any changes.
