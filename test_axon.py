@@ -929,3 +929,68 @@ class CNNAdaptiveTests(unittest.TestCase):
                         z.writestr(name,data if name=="moments.bin" else raw)
                 with self.assertRaises(ValueError):
                     axon.load(path)
+
+
+class BatchNormTests(unittest.TestCase):
+    X, y = CNNTrainingTests.X, CNNTrainingTests.y
+
+    def make(self):
+        return axon.Sequential([axon.Conv2D(1,2,1), axon.BatchNorm2D(2),
+                                axon.MaxPool2D(2), axon.BatchNorm2D(2),
+                                axon.Flatten(), axon.Dense(2,activation="softmax")])
+
+    def test_resume(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        for kind in ("sgd","adam","adamw"):
+            model = self.make()
+            opts = dict(optimizer=kind,batch=3,lr=.003)
+            model.train(self.X,self.y,**opts)
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"norm.axon"
+                model.save(path)
+                other = axon.load(path)
+            self.assertEqual(model._norms,other._norms)
+            self.assertEqual(model.predict(self.X),other.predict(self.X))
+            self.assertEqual(model.train(self.X,self.y,**opts),other.train(self.X,self.y,**opts))
+            self.assertEqual(model.predict(self.X),other.predict(self.X))
+
+    def test_inference_and_failure(self):
+        from copy import deepcopy
+        model = self.make()
+        model.train(self.X,self.y)
+        stats = deepcopy(model._norms)
+        before = model.predict(self.X)
+        self.assertEqual(before[:1],model.predict(self.X[:1]))
+        model.encode(self.X)
+        with self.assertRaisesRegex(ValueError,"two values"):
+            model.train(self.X[:1],self.y[:1])
+        self.assertEqual(model._norms,stats)
+        self.assertEqual(model.predict(self.X),before)
+
+    def test_running_variance(self):
+        model = axon.Sequential([axon.Conv2D(1,1,1),axon.BatchNorm2D(1,momentum=1),
+                                 axon.Flatten(),axon.Dense(1)])
+        model._ops[0][1][0] = 1.
+        model.train([[[[1.,3.]]]], [1.])
+        self.assertEqual(model._norms[1][2:],([2.],[2.]))
+        model.train([[[[2.,2.]]]], [0.])
+        self.assertEqual(model._norms[1][3],[0.])
+
+    def test_invalid(self):
+        for kwargs in (dict(eps=0),dict(eps=float("inf")),dict(momentum=-1),
+                       dict(momentum=float("nan")),dict(momentum=1.1)):
+            with self.assertRaises(ValueError):
+                axon.BatchNorm2D(2,**kwargs)
+        with self.assertRaises(ValueError):
+            axon.Sequential([axon.Conv2D(1,2,1),axon.BatchNorm2D(3),
+                             axon.Flatten(),axon.Dense(1)])
+
+    def test_replay_identity(self):
+        from unittest.mock import Mock
+        model = self.make()
+        model.predict(self.X)
+        memory = axon.CNNReplayMemory(model, "bn", client=Mock(), create=True)
+        model._norms[1][2][0] += 1
+        with self.assertRaisesRegex(ValueError,"encoder changed"):
+            memory.search(self.X[0])

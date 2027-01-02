@@ -795,7 +795,90 @@ done:
     return result;
 }
 
+/* NCHW normalization. Backward recomputes batch statistics from the tape.
+   All buffers are private, including proposed running statistics. */
+static PyObject *batchnorm(PyObject *module, PyObject *args) {
+    (void)module;
+    PyObject *input, *scale, *shift, *mean, *var, *grad = NULL, *result = NULL;
+    int n, c, h, w, training;
+    double eps, momentum;
+    if (!PyArg_ParseTuple(args,"O(iiii)OOddOOp|O",&input,&n,&c,&h,&w,
+                          &scale,&shift,&eps,&momentum,&mean,&var,&training,&grad))
+        return NULL;
+    size_t shape[] = {n,c,h,w};
+    if (!spatial_size_ok(shape) || !(eps>0 && isfinite(eps)) ||
+        !(momentum>=0 && momentum<=1) || (grad && !training)) {
+        failed(AX_INVALID);
+        return NULL;
+    }
+    size_t plane = (size_t)h*w, m = n*plane, total = m*c;
+    if (training && m<2) {
+        PyErr_SetString(PyExc_ValueError,"BatchNorm2D needs at least two values per channel");
+        return NULL;
+    }
+    double *x = PyMem_Calloc(total,sizeof(double));
+    double *y = PyMem_Calloc(total,sizeof(double));
+    double *buf = PyMem_Calloc(6*(size_t)c,sizeof(double));
+    if (!x || !y || !buf) { PyErr_NoMemory(); goto done; }
+    double *gamma=buf, *beta=gamma+c, *mu=beta+c, *v=mu+c, *dg=v+c, *db=dg+c;
+    if (read_row(input,x,(int)total) || read_row(scale,gamma,c) ||
+        read_row(shift,beta,c) || read_row(mean,mu,c) || read_row(var,v,c) ||
+        (grad && read_row(grad,y,(int)total))) goto done;
+
+    for (int k=0; k<c; ++k) {
+        if (v[k]<0) { failed(AX_INVALID); goto done; }
+        double center=mu[k], variance=v[k];
+        if (training) {
+            double ss=0;
+            size_t count=0;
+            center=0;
+            for (size_t base=k*plane; base<total; base+=c*plane)
+            for (size_t j=base; j<base+plane; ++j) {
+                double diff=x[j]-center;
+                center += diff/(++count);
+                ss += diff*(x[j]-center);
+            }
+            variance=ss/m;
+            mu[k]=(1-momentum)*mu[k]+momentum*center;
+            v[k]=(1-momentum)*v[k]+momentum*(ss/(m-1));
+        }
+        if (!isfinite(mu[k]) || !isfinite(v[k]) || !isfinite(variance+eps))
+            goto numeric;
+        double inv=1/sqrt(variance+eps);
+        for (size_t base=k*plane; base<total; base+=c*plane)
+        for (size_t j=base; j<base+plane; ++j) {
+            x[j]=(x[j]-center)*inv;
+            if (grad) {
+                dg[k]+=y[j]*x[j];
+                db[k]+=y[j];
+            } else y[j]=gamma[k]*x[j]+beta[k];
+        }
+        if (grad) {
+            if (!isfinite(dg[k]) || !isfinite(db[k])) goto numeric;
+            for (size_t base=k*plane; base<total; base+=c*plane)
+            for (size_t j=base; j<base+plane; ++j)
+                y[j]=gamma[k]*inv*(y[j]-db[k]/m-x[j]*(dg[k]/m));
+        }
+    }
+    for (size_t j=0; j<total; ++j)
+        if (!isfinite(y[j])) goto numeric;
+    PyObject *out=PyBytes_FromStringAndSize((char *)y,(Py_ssize_t)(total*sizeof(double)));
+    if (!out) goto done;
+    PyObject *a=copy_vector(grad ? dg : mu,c);
+    if (!a) { Py_DECREF(out); goto done; }
+    PyObject *b=copy_vector(grad ? db : v,c);
+    if (!b) { Py_DECREF(a); Py_DECREF(out); goto done; }
+    result=Py_BuildValue("NNN",out,a,b);
+    goto done;
+numeric:
+    failed(AX_NUMERIC);
+done:
+    PyMem_Free(x); PyMem_Free(y); PyMem_Free(buf);
+    return result;
+}
+
 static PyMethodDef funcs[] = {
+    {"_batchnorm", batchnorm, METH_VARARGS, NULL},
     {"_spatial", spatial, METH_VARARGS, NULL},
     {"load", ann_load, METH_VARARGS, "load(path) -> ANN"},
     {NULL, NULL, 0, NULL}

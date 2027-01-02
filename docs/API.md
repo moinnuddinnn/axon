@@ -394,3 +394,26 @@ update clears previous adaptive state. Changing the learning rate keeps it.
 Adaptive checkpoints store first and second moments and step count in a
 version 2 archive. Use a compatible 1.3 build to load them. Existing version
 1 CNN archives remain readable. Training arguments are supplied on each call.
+
+### BatchNorm2D (1.3 development branch)
+
+```python
+from axon import Sequential, Conv2D, BatchNorm2D, MaxPool2D, Flatten, Dense
+
+model = Sequential([
+    Conv2D(1, 8, 3), BatchNorm2D(8), MaxPool2D(2),
+    Flatten(), Dense(10, activation="softmax")
+])
+```
+
+Use `BatchNorm2D(channels, eps=1e-5, momentum=0.1)` after a spatial layer.
+It learns a scale and offset per channel. A convolution's built-in activation
+runs before the following normalization layer. During training each channel
+needs at least two values across batch and spatial dimensions, including the
+last minibatch. A 1×1 feature map therefore needs at least two images.
+
+Training normalizes with population variance. Running statistics use the
+sample variance and update as (1 − momentum) × old + momentum × batch.
+Prediction, encoding and replay use the stored statistics without updating
+them. Checkpoints preserve statistics and affine parameters. Use the 1.3
+development build when loading models containing this layer.

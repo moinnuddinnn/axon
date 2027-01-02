@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from math import prod, sqrt, isfinite
 from random import Random
-from ann import _spatial
+from ann import _spatial, _batchnorm
 
 
 def _pair(value, minimum=1):
@@ -28,6 +28,19 @@ class Conv2D:
         _pair(self.padding, 0)
         if self.activation not in ("linear", "relu"):
             raise ValueError("Conv2D requires linear or relu")
+
+
+@dataclass(frozen=True)
+class BatchNorm2D:
+    channels: int
+    eps: float = 1e-5
+    momentum: float = 0.1
+
+    def __post_init__(self):
+        _pair((self.channels, 1))
+        if (type(self.eps) not in (int, float) or not isfinite(self.eps) or self.eps <= 0
+                or type(self.momentum) not in (int, float) or not 0 <= self.momentum <= 1):
+            raise ValueError("expected finite eps > 0 and momentum in [0, 1]")
 
 
 @dataclass(frozen=True)
@@ -90,6 +103,7 @@ class CNN:
                 isinstance(l, (Dense, Dropout)) for l in self._head):
             raise ValueError("Flatten must be followed by a dense head")
         self._ops = []
+        self._norms = {}
         self.loss_history = []
         self._adaptive = None
         self._rng = Random(seed)
@@ -111,6 +125,13 @@ class CNN:
                 weights = [rng.uniform(-bound, bound) for _ in range(channels*fan)]
                 bias = [0.0]*channels
                 stride, pad = _pair(layer.stride), _pair(layer.padding, 0)
+            elif isinstance(layer, BatchNorm2D):
+                if layer.channels != channels:
+                    raise ValueError("BatchNorm2D channel mismatch")
+                self._norms[len(self._ops)] = (layer.eps, layer.momentum,
+                                               [0.]*channels, [1.]*channels)
+                self._ops.append(((channels,1,1,1,1,0,0,4), [1.]*channels, [0.]*channels))
+                continue
             elif isinstance(layer, MaxPool2D):
                 kh, kw = _pair(layer.kernel_size)
                 stride = (kh, kw) if layer.stride is None else _pair(layer.stride)
@@ -118,7 +139,7 @@ class CNN:
                 mode = 3 if isinstance(layer, AvgPool2D) else 2
                 weights = bias = None
             else:
-                raise ValueError("expected convolution or pooling before Flatten")
+                raise ValueError("expected convolution, normalization or pooling before Flatten")
             self._ops.append(((channels, kh, kw, *stride, *pad, mode), weights, bias))
 
     def save(self, path):
@@ -140,11 +161,18 @@ class CNN:
         chw = shape[1:]
         if shape[1] != self._channels or (self._shape and chw != self._shape):
             raise ValueError("input channel or image shape mismatch")
-        for config, weights, bias in self._ops:
+        norms = self._norms.copy()
+        for i, (config, weights, bias) in enumerate(self._ops):
             n, _, h, w = shape
             c, kh, kw, sh, sw, ph, pw, _ = config
             if labels is not None:
                 tape.append((values, shape, config, weights, bias))
+            if i in norms:
+                state = norms[i]
+                raw, mean, var = _batchnorm(values, shape, weights, bias, *state, labels is not None)
+                norms[i] = (*state[:2], mean, var)
+                values = memoryview(raw).cast("d")
+                continue
             values = memoryview(_spatial(values, shape, config, weights, bias)).cast("d")
             shape = (n, c, 1+(h+2*ph-kh)//sh, 1+(w+2*pw-kw)//sw)
         width = prod(shape[1:])
@@ -179,7 +207,12 @@ class CNN:
             updated = [None] * len(states)
             for i in reversed(range(len(tape))):
                 inputs, dims, config, weights, bias = tape[i]
-                signal, dw, db = _spatial(inputs, dims, config, weights, bias, signal)
+                if i in norms:
+                    raw, dw, db = _batchnorm(inputs, dims, weights, bias,
+                                             *self._norms[i], True, signal)
+                    signal = memoryview(raw).cast("d")
+                else:
+                    signal, dw, db = _spatial(inputs, dims, config, weights, bias, signal)
                 if weights is None:
                     continue
                 if optimizer == "sgd":
@@ -195,6 +228,7 @@ class CNN:
                 updated[-1] = head._cnn_adam(None, dense_grad, states[-1], step, lr, weight_decay)
                 self._adaptive = optimizer, step+1, updated
             self._ops = proposed
+            self._norms = norms
         self._shape, self._dense = chw, head
         return result
 

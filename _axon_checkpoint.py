@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_STORED
 
 import ann
-from _axon_cnn import CNN, Conv2D, MaxPool2D, AvgPool2D, Flatten
+from _axon_cnn import CNN, Conv2D, BatchNorm2D, MaxPool2D, AvgPool2D, Flatten
 
 
 def save_cnn(model, path):
@@ -18,7 +18,7 @@ def save_cnn(model, path):
     if model._dense is None:
         raise ValueError("initialize the CNN before saving")
     path = Path(path)
-    meta = dict(version=1, shape=model._shape, ops=model._ops,
+    meta = dict(version=1, shape=model._shape, ops=model._ops, norms=model._norms,
                 history=model.loss_history, rng=model._rng.getstate())
     with TemporaryDirectory(dir=path.parent) as folder:
         native = Path(folder)/"network.bin"
@@ -53,12 +53,25 @@ def load_cnn(z):
             type(v) is not int or v < 1 for v in shape):
         raise ValueError("invalid CNN version or shape")
     channels, h, w = shape
-    layers, ops = [], []
+    layers, ops, norms = [], [], {}
+    states = meta.get("norms", {})
+    if not isinstance(states, dict):
+        raise ValueError("invalid normalization state")
     for config, weights, bias in meta["ops"]:
         o, kh, kw, sh, sw, ph, pw, mode = config
-        if any(type(v) is not int for v in config) or mode not in range(4):
+        if any(type(v) is not int for v in config) or mode not in range(5):
             raise ValueError("invalid spatial operation")
-        if mode < 2:
+        if mode == 4:
+            if config != [channels,1,1,1,1,0,0,4]:
+                raise ValueError("invalid normalization geometry")
+            eps, momentum, mean, var = states.pop(str(len(ops)))
+            layer = BatchNorm2D(channels, eps, momentum)
+            for vector in (weights, bias, mean, var):
+                _numbers(vector, channels)
+            if min(var) < 0:
+                raise ValueError("negative running variance")
+            norms[len(ops)] = (eps, momentum, mean, var)
+        elif mode < 2:
             layer = Conv2D(channels, o, (kh, kw), (sh, sw), (ph, pw),
                            "relu" if mode else "linear")
             _numbers(weights, o*channels*kh*kw)
@@ -72,6 +85,8 @@ def load_cnn(z):
         channels, h, w = o, 1+(h+2*ph-kh)//sh, 1+(w+2*pw-kw)//sw
         if min(h, w) < 1 or channels*h*w > 50_000_000:
             raise ValueError("invalid CNN geometry")
+    if states:
+        raise ValueError("orphan normalization state")
     if not layers or not isinstance(layers[0], Conv2D):
         raise ValueError("expected convolution first")
     with TemporaryDirectory() as folder:
@@ -84,6 +99,7 @@ def load_cnn(z):
     activation = {"binary":"sigmoid", "multiclass":"softmax", "regression":"linear"}[task]
     layers.extend([Flatten(), Dense(widths[-1], activation=activation)])
     model = CNN(layers, 0, None)
+    model._norms = norms
     model._shape, model._ops, model._dense = shape, ops, head
     history = meta["history"]
     _numbers(history, len(history))

@@ -220,7 +220,10 @@ class CNNReplayMemory:
     def _fingerprint(self):
         from array import array
         h = sha256(str((self.model._shape, self.classes)).encode())
-        for config, weights, bias in self.model._ops:
+        for i, (config, weights, bias) in enumerate(self.model._ops):
+            if i in self.model._norms:
+                eps, _, mean, var = self.model._norms[i]
+                h.update(array("d", [eps, *mean, *var]))
             h.update(str(config).encode())
             if weights is not None:
                 h.update(array("d", weights))
