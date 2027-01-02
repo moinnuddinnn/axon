@@ -276,6 +276,11 @@ static int validate_batch(const Axon *s, const double *X, const double *y,
 
 int axon_gradients(const Axon *s, const double *X, const double *y,
                    ptrdiff_t rows, double *g) {
+    return axon_gradients_with_input(s, X, y, rows, g, NULL);
+}
+
+int axon_gradients_with_input(const Axon *s, const double *X, const double *y,
+                              ptrdiff_t rows, double *g, double *dx) {
     if (!s || !s->p || !X || !y || !g || rows <= 0) return AX_INVALID;
     // Borrow weights read-only. Resolve AUTO and disable dropout on the copy.
     Axon eval = *s;
@@ -301,6 +306,20 @@ int axon_gradients(const Axon *s, const double *X, const double *y,
         }
     }
     status = backward(&eval, a, d, g, end, rows);
+    if (status == AX_OK && dx) {
+        /* Backward leaves the first dense layer's deltas in d after the
+           input block. Propagate through its weights before freeing d. */
+        int width = s->size[1];
+        if (ax_matmul(ax_view(dx, rows, ni), ax_view(d + rows*ni, rows, width),
+                      ax_view(s->p + s->off[1], width, ni))) {
+            status = AX_INVALID;
+            goto done;
+        }
+        for (ptrdiff_t i = 0; i < rows*ni; ++i) {
+            dx[i] /= rows;
+            if (!isfinite(dx[i])) { status = AX_NUMERIC; goto done; }
+        }
+    }
     if (status == AX_OK) {
         for (ptrdiff_t j = 0; j < s->np; ++j) {
             g[j] /= rows;
