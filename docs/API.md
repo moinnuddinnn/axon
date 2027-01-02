@@ -324,7 +324,7 @@ Each minibatch updates convolution and dense parameters together. The return
 value is the final epoch's sample-weighted mean of pre-update losses.
 History persists across calls. Softmax accepts class indices or probability
 vectors, sigmoid takes binary targets and linear uses mean squared error.
-CNN training does not support dropout. Completed batches
+Use Dropout2D before Flatten for channel dropout. Completed batches
 remain applied if a later batch fails. Keep inputs in rectangular NCHW order.
 
 Run `python benchmarks/cnn_mnist.py` after installing the checkout. This
@@ -345,7 +345,7 @@ ids = [memory.add(image, int(label)) for image, label in zip(old_X, old_y)]
 loss, used = memory.train_batch(new_X, new_y, k=1, lr=0.08)
 ```
 
-Use a softmax CNN without dropout, CHW images and integer class labels.
+Use a softmax CNN without dense-head dropout, CHW images and integer class labels.
 `model.encode(X)` returns the flattened features before the first dense layer.
 Ket stores these vectors and class indices, not raw images. Treat embeddings
 as sensitive data. A zero vector cannot be indexed or used for cosine search.
@@ -368,7 +368,7 @@ After the first prediction, encoding or training step, use
 `model.save("digits.axon")` and `restored = axon.load("digits.axon")`.
 The archive contains spatial weights and geometry, the native dense head,
 loss history and shuffle state. Saving replaces the destination atomically.
-Use trusted checkpoints on compatible platforms. Nonzero dropout is
+Use trusted checkpoints on compatible platforms. Nonzero dense-head dropout is
 unsupported. To reproduce the next epoch, pass the same data in the same
 order and reuse the training arguments. The archive excludes training data
 and Ket records. Reopen the existing collection against the restored model
@@ -417,3 +417,25 @@ sample variance and update as (1 − momentum) × old + momentum × batch.
 Prediction, encoding and replay use the stored statistics without updating
 them. Checkpoints preserve statistics and affine parameters. Use the 1.3
 development build when loading models containing this layer.
+
+### Spatial dropout (1.3 development branch)
+
+```python
+from axon import Sequential, Conv2D, BatchNorm2D, Dropout2D, MaxPool2D, Flatten, Dense
+
+model = Sequential([
+    Conv2D(1, 8, 3), BatchNorm2D(8), Dropout2D(0.25),
+    MaxPool2D(2), Flatten(), Dense(10, activation="softmax")
+], seed=42)
+```
+
+Place `Dropout2D(rate=0.5)` after a spatial layer and before `Flatten()`.
+The rate must be in [0, 1). During training each image and channel gets one
+independent decision. The whole channel is zeroed or scaled by 1/(1-rate).
+Backward uses the same mask and scale. A rate of zero is an identity.
+
+Prediction, encoding and Ket replay bypass spatial dropout. A model-local
+generator keeps masks independent of the shuffle sequence. Saving preserves
+its state so a restored model can reproduce the next training call. Use
+the matching development build to read checkpoints with spatial dropout.
+The existing dense-only Dropout layer remains separate.

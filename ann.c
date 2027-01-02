@@ -877,7 +877,43 @@ done:
     return result;
 }
 
+/* A single keep bit per N,C plane, shared by forward and backward. */
+static PyObject *dropout2d(PyObject *module, PyObject *args) {
+    (void)module;
+    PyObject *input, *mask;
+    int n,c,h,w;
+    double rate;
+    if (!PyArg_ParseTuple(args,"O(iiii)O!d",&input,&n,&c,&h,&w,&PyBytes_Type,&mask,&rate))
+        return NULL;
+    size_t shape[] = {n,c,h,w};
+    if (!spatial_size_ok(shape) || !(rate >= 0 && rate < 1) ||
+        PyBytes_GET_SIZE(mask) != (Py_ssize_t)n*c) {
+        failed(AX_INVALID);
+        return NULL;
+    }
+    size_t plane = (size_t)h*w, count = (size_t)n*c*plane;
+    double *values = PyMem_Calloc(count, sizeof(double));
+    if (!values) return PyErr_NoMemory();
+    PyObject *result = NULL;
+    if (read_row(input,values,(int)count)) goto done;
+    const unsigned char *keep = (const unsigned char *)PyBytes_AS_STRING(mask);
+    double scale = 1.0/(1.0-rate);
+    for (size_t i=0; i<(size_t)n*c; ++i) {
+        if (keep[i]>1) { failed(AX_INVALID); goto done; }
+        double *row = values+i*plane;
+        for (size_t j=0; j<plane; ++j) {
+            row[j] = keep[i] ? row[j]*scale : 0;
+            if (!isfinite(row[j])) { failed(AX_NUMERIC); goto done; }
+        }
+    }
+    result = PyBytes_FromStringAndSize((const char *)values,(Py_ssize_t)(count*sizeof(double)));
+done:
+    PyMem_Free(values);
+    return result;
+}
+
 static PyMethodDef funcs[] = {
+    {"_dropout2d", dropout2d, METH_VARARGS, NULL},
     {"_batchnorm", batchnorm, METH_VARARGS, NULL},
     {"_spatial", spatial, METH_VARARGS, NULL},
     {"load", ann_load, METH_VARARGS, "load(path) -> ANN"},
