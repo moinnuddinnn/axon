@@ -1,10 +1,10 @@
 """Python declarations for AXON's native networks."""
 from dataclasses import dataclass
 from ann import ANN
-from _axon_cnn import Conv2D, BatchNorm2D, MaxPool2D, AvgPool2D, Flatten, CNN
+from _axon_cnn import Conv2D, BatchNorm2D, Dropout2D, MaxPool2D, AvgPool2D, Flatten, CNN
 
 __all__ = ["ANN", "load", "Sequential", "Dense", "Dropout",
-           "Conv2D", "BatchNorm2D", "MaxPool2D", "AvgPool2D", "Flatten", "CNN"]
+           "Conv2D", "BatchNorm2D", "Dropout2D", "MaxPool2D", "AvgPool2D", "Flatten", "CNN"]
 
 
 @dataclass(frozen=True)

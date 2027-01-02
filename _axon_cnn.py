@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from math import prod, sqrt, isfinite
 from random import Random
-from ann import _spatial, _batchnorm
+from ann import _spatial, _batchnorm, _dropout2d
 
 
 def _pair(value, minimum=1):
@@ -41,6 +41,16 @@ class BatchNorm2D:
         if (type(self.eps) not in (int, float) or not isfinite(self.eps) or self.eps <= 0
                 or type(self.momentum) not in (int, float) or not 0 <= self.momentum <= 1):
             raise ValueError("expected finite eps > 0 and momentum in [0, 1]")
+
+
+@dataclass(frozen=True)
+class Dropout2D:
+    """Independently suppress entire channels per image during training."""
+    rate: float = 0.5
+
+    def __post_init__(self):
+        if type(self.rate) not in (int, float) or not 0 <= self.rate < 1:
+            raise ValueError("Dropout2D rate must be in [0, 1)")
 
 
 @dataclass(frozen=True)
@@ -104,6 +114,8 @@ class CNN:
             raise ValueError("Flatten must be followed by a dense head")
         self._ops = []
         self._norms = {}
+        self._rates = {}
+        self._drop_rng = Random(f"axon.dropout2d:{seed}")
         self.loss_history = []
         self._adaptive = None
         self._rng = Random(seed)
@@ -125,6 +137,11 @@ class CNN:
                 weights = [rng.uniform(-bound, bound) for _ in range(channels*fan)]
                 bias = [0.0]*channels
                 stride, pad = _pair(layer.stride), _pair(layer.padding, 0)
+            elif isinstance(layer, Dropout2D):
+                if layer.rate:
+                    self._rates[len(self._ops)] = layer.rate
+                    self._ops.append(((channels,1,1,1,1,0,0,5), None, None))
+                continue
             elif isinstance(layer, BatchNorm2D):
                 if layer.channels != channels:
                     raise ValueError("BatchNorm2D channel mismatch")
@@ -162,11 +179,23 @@ class CNN:
         if shape[1] != self._channels or (self._shape and chw != self._shape):
             raise ValueError("input channel or image shape mismatch")
         norms = self._norms.copy()
+        masks = {}
+        if labels is not None and self._rates:
+            # Stage the stream until the entire minibatch succeeds.
+            rng = Random(0)
+            rng.setstate(self._drop_rng.getstate())
         for i, (config, weights, bias) in enumerate(self._ops):
             n, _, h, w = shape
             c, kh, kw, sh, sw, ph, pw, _ = config
             if labels is not None:
                 tape.append((values, shape, config, weights, bias))
+            if i in self._rates:
+                if labels is not None:
+                    rate = self._rates[i]
+                    masks[i] = bytes(rng.random() >= rate for _ in range(n*c))
+                    raw = _dropout2d(values, shape, masks[i], rate)
+                    values = memoryview(raw).cast("d")
+                continue
             if i in norms:
                 state = norms[i]
                 raw, mean, var = _batchnorm(values, shape, weights, bias, *state, labels is not None)
@@ -207,6 +236,10 @@ class CNN:
             updated = [None] * len(states)
             for i in reversed(range(len(tape))):
                 inputs, dims, config, weights, bias = tape[i]
+                if i in masks:
+                    raw = _dropout2d(signal, dims, masks[i], self._rates[i])
+                    signal = memoryview(raw).cast("d")
+                    continue
                 if i in norms:
                     raw, dw, db = _batchnorm(inputs, dims, weights, bias,
                                              *self._norms[i], True, signal)
@@ -229,6 +262,8 @@ class CNN:
                 self._adaptive = optimizer, step+1, updated
             self._ops = proposed
             self._norms = norms
+            if masks:
+                self._drop_rng = rng
         self._shape, self._dense = chw, head
         return result
 
@@ -237,7 +272,7 @@ class CNN:
         """Return the final epoch's sample-weighted mean pre-update loss."""
         from axon import Dropout
         if any(isinstance(layer, Dropout) and layer.rate for layer in self._head):
-            raise ValueError("CNN training does not yet support dropout")
+            raise ValueError("use Dropout2D before Flatten instead of dense dropout")
         if any(type(v) is not int or v < 1 for v in (epochs, batch)):
             raise ValueError("epochs and batch must be positive integers")
         if type(lr) not in (int, float) or not isfinite(lr) or lr <= 0:

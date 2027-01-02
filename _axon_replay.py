@@ -199,7 +199,7 @@ class CNNReplayMemory:
         if model._head[-1].activation != "softmax":
             raise ValueError("CNN replay requires a softmax head")
         if any(isinstance(l, Dropout) and l.rate for l in model._head):
-            raise ValueError("replay does not support dropout")
+            raise ValueError("replay does not support dense-head dropout")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
             raise ValueError("invalid memory name")
         self.model = model

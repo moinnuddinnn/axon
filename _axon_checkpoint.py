@@ -8,18 +8,20 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_STORED
 
 import ann
-from _axon_cnn import CNN, Conv2D, BatchNorm2D, MaxPool2D, AvgPool2D, Flatten
+from _axon_cnn import CNN, Conv2D, BatchNorm2D, Dropout2D, MaxPool2D, AvgPool2D, Flatten
 
 
 def save_cnn(model, path):
     from axon import Dropout
     if any(isinstance(layer, Dropout) and layer.rate for layer in model._head):
-        raise ValueError("CNN checkpoints do not support dropout")
+        raise ValueError("CNN checkpoints do not support dense-head dropout")
     if model._dense is None:
         raise ValueError("initialize the CNN before saving")
     path = Path(path)
     meta = dict(version=1, shape=model._shape, ops=model._ops, norms=model._norms,
                 history=model.loss_history, rng=model._rng.getstate())
+    if model._rates:
+        meta.update(rates=model._rates, drop_rng=model._drop_rng.getstate())
     with TemporaryDirectory(dir=path.parent) as folder:
         native = Path(folder)/"network.bin"
         archive = Path(folder)/"checkpoint"
@@ -54,14 +56,22 @@ def load_cnn(z):
         raise ValueError("invalid CNN version or shape")
     channels, h, w = shape
     layers, ops, norms = [], [], {}
+    rates = meta.get("rates", {})
+    if not isinstance(rates, dict):
+        raise ValueError("invalid dropout metadata")
     states = meta.get("norms", {})
     if not isinstance(states, dict):
         raise ValueError("invalid normalization state")
     for config, weights, bias in meta["ops"]:
         o, kh, kw, sh, sw, ph, pw, mode = config
-        if any(type(v) is not int for v in config) or mode not in range(5):
+        if any(type(v) is not int for v in config) or mode not in range(6):
             raise ValueError("invalid spatial operation")
-        if mode == 4:
+        if mode == 5:
+            layer = Dropout2D(rates.pop(str(len(ops))))
+            if (not layer.rate or config != [channels,1,1,1,1,0,0,5]
+                    or weights is not None or bias is not None):
+                raise ValueError("invalid dropout operation")
+        elif mode == 4:
             if config != [channels,1,1,1,1,0,0,4]:
                 raise ValueError("invalid normalization geometry")
             eps, momentum, mean, var = states.pop(str(len(ops)))
@@ -85,6 +95,8 @@ def load_cnn(z):
         channels, h, w = o, 1+(h+2*ph-kh)//sh, 1+(w+2*pw-kw)//sw
         if min(h, w) < 1 or channels*h*w > 50_000_000:
             raise ValueError("invalid CNN geometry")
+    if rates:
+        raise ValueError("orphan dropout state")
     if states:
         raise ValueError("orphan normalization state")
     if not layers or not isinstance(layers[0], Conv2D):
@@ -99,6 +111,11 @@ def load_cnn(z):
     activation = {"binary":"sigmoid", "multiclass":"softmax", "regression":"linear"}[task]
     layers.extend([Flatten(), Dense(widths[-1], activation=activation)])
     model = CNN(layers, 0, None)
+    if model._rates:
+        version, state, gaussian = meta["drop_rng"]
+        if version != 3 or gaussian is not None:
+            raise ValueError("invalid dropout RNG state")
+        model._drop_rng.setstate((version, tuple(state), None))
     model._norms = norms
     model._shape, model._ops, model._dense = shape, ops, head
     history = meta["history"]

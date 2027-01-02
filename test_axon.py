@@ -994,3 +994,67 @@ class BatchNormTests(unittest.TestCase):
         model._norms[1][2][0] += 1
         with self.assertRaisesRegex(ValueError,"encoder changed"):
             memory.search(self.X[0])
+
+
+class Dropout2DTests(unittest.TestCase):
+    X, y = CNNTrainingTests.X, CNNTrainingTests.y
+
+    def make(self, rate=.3):
+        return axon.Sequential([axon.Conv2D(1,4,1), axon.BatchNorm2D(4),
+                                axon.Dropout2D(rate), axon.AvgPool2D(2),
+                                axon.Dropout2D(rate), axon.Flatten(),
+                                axon.Dense(2,activation="softmax")])
+
+    def test_channel_mask(self):
+        import ann
+        shape = (2,2,1,3)
+        mask = bytes([0,1,1,0])
+        out = ann._dropout2d(list(range(12)),shape,mask,.5)
+        self.assertEqual(memoryview(out).cast("d").tolist(),
+                         [0,0,0,6,8,10,12,14,16,0,0,0])
+        for bad in (b"", bytes([1,1,1,2])):
+            with self.assertRaises(ValueError):
+                ann._dropout2d([1]*12,shape,bad,.5)
+
+    def test_identity_and_inference(self):
+        a, b = self.make(), self.make(0)
+        state = a._drop_rng.getstate()
+        self.assertEqual(a.predict(self.X),b.predict(self.X))
+        self.assertEqual(a.encode(self.X),b.encode(self.X))
+        self.assertEqual(a._drop_rng.getstate(),state)
+        self.assertNotEqual(a.train(self.X,self.y), b.train(self.X,self.y))
+        self.assertNotEqual(a._drop_rng.getstate(),state)
+        self.assertEqual(a._rng.getstate(),b._rng.getstate())
+
+    def test_resume(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        for kind in ("sgd","adam","adamw"):
+            model = self.make()
+            opts = dict(optimizer=kind,batch=2)
+            model.train(self.X,self.y,**opts)
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"cnn.axon"
+                model.save(path)
+                restored = axon.load(path)
+            self.assertEqual(model.predict(self.X),restored.predict(self.X))
+            self.assertEqual(model.train(self.X,self.y,**opts),restored.train(self.X,self.y,**opts))
+            self.assertEqual(model.predict(self.X),restored.predict(self.X))
+            self.assertEqual(model._drop_rng.getstate(),restored._drop_rng.getstate())
+
+    def test_failed_batch(self):
+        net = axon.Sequential([axon.Conv2D(1,2,1), axon.Dropout2D(),
+                               axon.MaxPool2D(2), axon.BatchNorm2D(2),
+                               axon.Flatten(), axon.Dense(1)])
+        state = net._drop_rng.getstate()
+        with self.assertRaises(ValueError):
+            net.train(self.X[:1],[1])
+        self.assertEqual(state,net._drop_rng.getstate())
+
+    def test_invalid(self):
+        for rate in (-.1, 1, float("nan"), True):
+            with self.assertRaises(ValueError):
+                axon.Dropout2D(rate)
+        with self.assertRaises(ValueError):
+            axon.Sequential([axon.Conv2D(1,2,1), axon.Flatten(),
+                             axon.Dropout2D(.5), axon.Dense(1)])
