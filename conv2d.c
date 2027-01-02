@@ -72,6 +72,101 @@ int ax_conv2d_shape(AxTensor x, AxTensor w, AxConv2D cfg, size_t out[4]) {
     return 0;
 }
 
+#ifdef AXON_PTHREADS
+#include <pthread.h>
+#include <stdlib.h>
+#endif
+
+typedef struct {
+    AxTensor dst, x, w;
+    const AxTensor *bias;
+    AxConv2D cfg;
+    size_t begin, end;
+} ForwardJob;
+
+static void *forward_planes(void *arg) {
+    const ForwardJob *job = arg;
+    const size_t *s = job->dst.shape;
+    AxTensor x = job->x, w = job->w;
+    AxConv2D cfg = job->cfg;
+    const AxTensor *bias = job->bias;
+#ifdef AX_CONV_AVX2
+    size_t columns = ax_conv2d_simd_columns(x.shape[3], w.shape[3], cfg);
+    size_t first = cfg.pad_w/cfg.stride_w + (cfg.pad_w%cfg.stride_w != 0);
+#endif
+    double *out = job->dst.data + job->begin * job->dst.stride[1];
+    for (size_t plane = job->begin; plane < job->end; ++plane) {
+        size_t n = plane / s[1], o = plane % s[1];
+        for (size_t y = 0; y < s[2]; ++y)
+        for (size_t z = 0; z < s[3]; ++z) {
+#ifdef AX_CONV_AVX2
+            if (columns && z == first) {
+                interior(out, x.data+n*x.stride[0], w.data+o*w.stride[0], &x, &w,
+                         cfg, y*cfg.stride_h, first*cfg.stride_w-cfg.pad_w,
+                         columns, bias ? bias->data[o] : 0);
+                out += columns;
+                z += columns-1;
+                continue;
+            }
+#endif
+            double sum = bias ? bias->data[o] : 0;
+            for (size_t c = 0; c < x.shape[1]; ++c) {
+                const double *image = x.data + n*x.stride[0] + c*x.stride[1];
+                const double *kernel = w.data + o*w.stride[0] + c*w.stride[1];
+                for (size_t i = 0; i < w.shape[2]; ++i) {
+                    size_t row = y*cfg.stride_h + i;
+                    if (row < cfg.pad_h || row - cfg.pad_h >= x.shape[2]) continue;
+                    const double *line = image + (row - cfg.pad_h)*x.stride[2];
+                    for (size_t j = 0; j < w.shape[3]; ++j) {
+                        size_t col = z*cfg.stride_w + j;
+                        if (col < cfg.pad_w || col - cfg.pad_w >= x.shape[3]) continue;
+                        sum += line[col - cfg.pad_w] * kernel[i*w.stride[2] + j];
+                    }
+                }
+            }
+            *out++ = sum;
+        }
+    }
+    return NULL;
+}
+
+#ifdef AXON_PTHREADS
+enum { MAX_THREADS = 32 };
+
+static size_t team_size(size_t planes, size_t elements, size_t taps) {
+    const char *p = getenv("AXON_NUM_THREADS");
+    if (!p || !*p) return 1;
+    size_t requested = 0;
+    for (; *p; ++p) {
+        if (*p < '0' || *p > '9') return 1;
+        requested = requested*10 + (size_t)(*p-'0');
+        if (requested > MAX_THREADS) return 1;
+    }
+    if (requested > planes) requested = planes;
+    /* Require at least 1M nominal multiply-adds per participant. */
+    while (requested > 1 && elements <= (requested*1048576-1)/taps)
+        --requested;
+    return requested ? requested : 1;
+}
+
+static void parallel_forward(ForwardJob job, size_t team) {
+    pthread_t threads[MAX_THREADS-1];
+    ForwardJob jobs[MAX_THREADS];
+    size_t started = 0, planes = job.end;
+    for (size_t i = 0; i+1 < team; ++i) {
+        jobs[i] = job;
+        jobs[i].end = job.begin + planes/team + (i < planes%team);
+        if (pthread_create(&threads[i], NULL, forward_planes, &jobs[i])) break;
+        ++started;
+        job.begin = jobs[i].end;
+    }
+    /* Caller owns the tail, including any range that failed to launch. */
+    forward_planes(&job);
+    for (size_t i = 0; i < started; ++i)
+        pthread_join(threads[i], NULL);
+}
+#endif
+
 int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
                       const AxTensor *bias, AxConv2D cfg) {
     size_t s[4];
@@ -80,42 +175,15 @@ int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
         (bias && (!ax_valid(*bias, 1) || bias->count != s[1] || ax_overlaps(dst, *bias))))
         return -1;
 
-#ifdef AX_CONV_AVX2
-    size_t columns = ax_conv2d_simd_columns(x.shape[3], w.shape[3], cfg);
-    size_t first = cfg.pad_w/cfg.stride_w + (cfg.pad_w%cfg.stride_w != 0);
-#endif
-    double *out = dst.data;
-    for (size_t n = 0; n < s[0]; ++n)
-    for (size_t o = 0; o < s[1]; ++o)
-    for (size_t y = 0; y < s[2]; ++y)
-    for (size_t z = 0; z < s[3]; ++z) {
-#ifdef AX_CONV_AVX2
-        if (columns && z == first) {
-            interior(out, x.data+n*x.stride[0], w.data+o*w.stride[0], &x, &w,
-                     cfg, y*cfg.stride_h, first*cfg.stride_w-cfg.pad_w,
-                     columns, bias ? bias->data[o] : 0);
-            out += columns;
-            z += columns-1;
-            continue;
-        }
-#endif
-        double sum = bias ? bias->data[o] : 0;
-        for (size_t c = 0; c < x.shape[1]; ++c) {
-            const double *image = x.data + n*x.stride[0] + c*x.stride[1];
-            const double *kernel = w.data + o*w.stride[0] + c*w.stride[1];
-            for (size_t i = 0; i < w.shape[2]; ++i) {
-                size_t row = y*cfg.stride_h + i;
-                if (row < cfg.pad_h || row - cfg.pad_h >= x.shape[2]) continue;
-                const double *line = image + (row - cfg.pad_h)*x.stride[2];
-                for (size_t j = 0; j < w.shape[3]; ++j) {
-                    size_t col = z*cfg.stride_w + j;
-                    if (col < cfg.pad_w || col - cfg.pad_w >= x.shape[3]) continue;
-                    sum += line[col - cfg.pad_w] * kernel[i*w.stride[2] + j];
-                }
-            }
-        }
-        *out++ = sum;
+    ForwardJob job = {dst, x, w, bias, cfg, 0, s[0]*s[1]};
+#ifdef AXON_PTHREADS
+    size_t team = team_size(job.end, dst.count, w.stride[0]);
+    if (team > 1) {
+        parallel_forward(job, team);
+        return 0;
     }
+#endif
+    forward_planes(&job);
     return 0;
 }
 
