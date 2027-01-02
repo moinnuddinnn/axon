@@ -1,6 +1,53 @@
 #include "conv2d.h"
 #include "tensor_internal.h"
 
+#if !defined(AXON_SCALAR) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define AX_CONV_AVX2 1
+
+/* Each lane owns a separate output column, retaining the scalar summation
+   order. The caller guarantees every horizontal window is inside the image. */
+__attribute__((target("avx2")))
+static void interior(double *out, const double *image, const double *kernel,
+                     const AxTensor *x, const AxTensor *w, AxConv2D cfg,
+                     size_t top, size_t left, size_t count, double bias) {
+    for (size_t z = 0; z < count; z += 4) {
+        __m256d sum = _mm256_set1_pd(bias);
+        for (size_t c = 0; c < x->shape[1]; ++c)
+        for (size_t i = 0; i < w->shape[2]; ++i) {
+            size_t row = top + i;
+            if (row < cfg.pad_h || row - cfg.pad_h >= x->shape[2]) continue;
+            const double *line = image + c*x->stride[1] + (row-cfg.pad_h)*x->stride[2]
+                                 + left + z*cfg.stride_w;
+            const double *filter = kernel + c*w->stride[1] + i*w->stride[2];
+            for (size_t j = 0; j < w->shape[3]; ++j) {
+                const double *p = line + j;
+                /* Stride two must not read an eighth value at the right edge. */
+                __m256d v = cfg.stride_w == 1 ? _mm256_loadu_pd(p)
+                                               : _mm256_set_pd(p[6],p[4],p[2],p[0]);
+                sum = _mm256_add_pd(sum, _mm256_mul_pd(v, _mm256_set1_pd(filter[j])));
+            }
+        }
+        _mm256_storeu_pd(out + z, sum);
+    }
+}
+#endif
+
+/* Number of output columns handled by the vector kernel per row. */
+size_t ax_conv2d_simd_columns(size_t width, size_t kernel, AxConv2D cfg) {
+#ifdef AX_CONV_AVX2
+    if ((cfg.stride_w == 1 || cfg.stride_w == 2) && kernel && kernel <= width &&
+        cfg.pad_w <= (SIZE_MAX-width)/2 && __builtin_cpu_supports("avx2")) {
+        size_t first = cfg.pad_w/cfg.stride_w + (cfg.pad_w%cfg.stride_w != 0);
+        size_t end = (cfg.pad_w + width - kernel)/cfg.stride_w + 1;
+        return (end-first)/4*4;
+    }
+#else
+    (void)width; (void)kernel; (void)cfg;
+#endif
+    return 0;
+}
+
 static int extent(size_t n, size_t k, size_t pad, size_t stride, size_t *out) {
     if (!stride || pad > (SIZE_MAX - n) / 2) return -1;
     size_t padded = n + 2 * pad;
@@ -33,11 +80,25 @@ int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
         (bias && (!ax_valid(*bias, 1) || bias->count != s[1] || ax_overlaps(dst, *bias))))
         return -1;
 
+#ifdef AX_CONV_AVX2
+    size_t columns = ax_conv2d_simd_columns(x.shape[3], w.shape[3], cfg);
+    size_t first = cfg.pad_w/cfg.stride_w + (cfg.pad_w%cfg.stride_w != 0);
+#endif
     double *out = dst.data;
     for (size_t n = 0; n < s[0]; ++n)
     for (size_t o = 0; o < s[1]; ++o)
     for (size_t y = 0; y < s[2]; ++y)
     for (size_t z = 0; z < s[3]; ++z) {
+#ifdef AX_CONV_AVX2
+        if (columns && z == first) {
+            interior(out, x.data+n*x.stride[0], w.data+o*w.stride[0], &x, &w,
+                     cfg, y*cfg.stride_h, first*cfg.stride_w-cfg.pad_w,
+                     columns, bias ? bias->data[o] : 0);
+            out += columns;
+            z += columns-1;
+            continue;
+        }
+#endif
         double sum = bias ? bias->data[o] : 0;
         for (size_t c = 0; c < x.shape[1]; ++c) {
             const double *image = x.data + n*x.stride[0] + c*x.stride[1];
