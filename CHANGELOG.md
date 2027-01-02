@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0rc1
+## 1.2.0 (2027-01-02)
 
 - Added native Conv2D, max and average pooling, NCHW tensors and dense input gradients.
 - Added Python CNN inference, minibatch SGD, loss history and resumable checkpoints.

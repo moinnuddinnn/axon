@@ -1,6 +1,6 @@
 # AXON
 
-**AXON 1.2.0rc1** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.1.0/examples/replay.py)
+**AXON 1.2.0** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.2.0/examples/replay.py)
 
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
@@ -20,13 +20,10 @@ python -m pip install axon-nn
 
 Install **`axon-nn`** and import **`axon`**. Use a fresh virtual environment
 to avoid conflicts with other packages named `axon` or `ann`.
-Version 1.1.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
+Version 1.2.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
 Windows x86-64 and macOS Apple silicon.
 
-## CNNs in the 1.2 release candidate
-
-Install the checkout with `python -m pip install .` to try CNNs. The PyPI
-command above installs the latest stable release.
+## Convolutional networks
 
 ```python
 import axon
@@ -45,7 +42,7 @@ Run `python examples/cnn.py` for inference or `python benchmarks/cnn_mnist.py`
 to train on a balanced MNIST subset. CNN training currently uses plain SGD
 without dropout. Ket is optional for replay.
 
-[CNN API](docs/API.md#cnn-inference-and-training) · [PyTorch checks](verification/cnn_parity.md) · [Replay experiment](docs/cnn_replay.md)
+[CNN API](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/API.md#cnn-inference-and-training) · [PyTorch checks](https://github.com/moinnuddinnn/axon/blob/v1.2.0/verification/cnn_parity.md) · [Replay experiment](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/cnn_replay.md)
 
 ## Learn XOR in five lines
 
