@@ -1,6 +1,6 @@
 # AXON
 
-**AXON 1.2.0** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.2.0/examples/replay.py)
+**AXON 1.3.0** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.3.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.3.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.3.0/examples/replay.py)
 
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
@@ -20,7 +20,7 @@ python -m pip install axon-nn
 
 Install **`axon-nn`** and import **`axon`**. Use a fresh virtual environment
 to avoid conflicts with other packages named `axon` or `ann`.
-Version 1.2.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
+The release workflow targets wheels for CPython 3.11–3.14 on Linux x86-64,
 Windows x86-64 and macOS Apple silicon.
 
 ## Convolutional networks
@@ -33,16 +33,34 @@ model = axon.Sequential([
     axon.MaxPool2D(2), axon.Flatten(), axon.Dense(10, activation="softmax")
 ])
 # images: [batch, channels, height, width], labels: integer class IDs
-# model.train(images, labels, epochs=5, batch=32, lr=0.1)
+# model.train(images, labels, epochs=5, batch=32, lr=0.001, optimizer="adam")
 # model.save("digits.axon")
 # restored = axon.load("digits.axon")
 ```
 
 Run `python examples/cnn.py` for inference or `python benchmarks/cnn_mnist.py`
-to train on a balanced MNIST subset. CNN training currently uses plain SGD
-without dropout. Ket is optional for replay.
+to train on a balanced MNIST subset. CNN training supports SGD, Adam and AdamW
+with BatchNorm2D and Dropout2D. Ket is optional for replay.
 
-[CNN API](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/API.md#cnn-inference-and-training) · [PyTorch checks](https://github.com/moinnuddinnn/axon/blob/v1.2.0/verification/cnn_parity.md) · [Replay experiment](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/cnn_replay.md)
+[CNN API](https://github.com/moinnuddinnn/axon/blob/v1.3.0/docs/API.md#cnn-inference-and-training) · [PyTorch checks](https://github.com/moinnuddinnn/axon/blob/v1.3.0/verification/cnn_parity.md) · [Replay experiment](https://github.com/moinnuddinnn/axon/blob/v1.3.0/docs/cnn_replay.md)
+
+### CPU results
+
+| Dataset | Training / test images | Epochs | Top-1 test accuracy |
+|---|---:|---:|---:|
+| MNIST | 60,000 / 10,000 | 6 | 98.58% |
+| CIFAR-10 | 50,000 / 10,000 | 3 | 59.55% |
+
+These are single runs with seed 42. From an installed source checkout, run
+`python benchmarks/cnn_full_mnist.py` or `python benchmarks/cnn_cifar10.py`.
+The [benchmark guide](https://github.com/moinnuddinnn/axon/blob/v1.3.0/docs/benchmark.md)
+covers dataset checksums, architectures and a CPU comparison with PyTorch.
+AXON used less peak process memory and trained more slowly on that RGB workload.
+
+Compatible x86-64 GCC and Clang builds select AVX2 automatically. Linux and
+macOS users can set `AXON_NUM_THREADS=4` before starting Python to try
+parallel forward convolution. The default is one thread. Backward convolution
+remains serial. Measure your workload before increasing the thread limit.
 
 ## Learn XOR in five lines
 

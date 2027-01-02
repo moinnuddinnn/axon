@@ -199,7 +199,7 @@ class CNNReplayMemory:
         if model._head[-1].activation != "softmax":
             raise ValueError("CNN replay requires a softmax head")
         if any(isinstance(l, Dropout) and l.rate for l in model._head):
-            raise ValueError("replay does not support dropout")
+            raise ValueError("replay does not support dense-head dropout")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
             raise ValueError("invalid memory name")
         self.model = model
@@ -220,7 +220,10 @@ class CNNReplayMemory:
     def _fingerprint(self):
         from array import array
         h = sha256(str((self.model._shape, self.classes)).encode())
-        for config, weights, bias in self.model._ops:
+        for i, (config, weights, bias) in enumerate(self.model._ops):
+            if i in self.model._norms:
+                eps, _, mean, var = self.model._norms[i]
+                h.update(array("d", [eps, *mean, *var]))
             h.update(str(config).encode())
             if weights is not None:
                 h.update(array("d", weights))
@@ -276,4 +279,5 @@ class CNNReplayMemory:
         head = self.model._dense
         loss, g, _ = head._cnn_grad(rows, targets)
         head._cnn_sgd(g, lr)
+        self.model._adaptive = None
         return loss, [s.id for s in samples]

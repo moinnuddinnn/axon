@@ -294,7 +294,7 @@ Fitted and loaded models support `summary()` with task, widths and parameter cou
 Build a model with `Sequential` starting with `Conv2D`, followed by convolution
 or pooling layers, one `Flatten()`, and a dense head. See
 [the runnable example](../examples/cnn.py). The weights are randomly initialized.
-Use minibatch SGD to train the whole CNN. For replay, see the frozen encoder API below.
+Use minibatch training to update the whole CNN. For replay, see the frozen encoder API below.
 
 Pass a rectangular batch to `model.predict(images)` in NCHW order
 (batch, channels, height, width). For one grayscale image use `[[image]]`,
@@ -324,7 +324,7 @@ Each minibatch updates convolution and dense parameters together. The return
 value is the final epoch's sample-weighted mean of pre-update losses.
 History persists across calls. Softmax accepts class indices or probability
 vectors, sigmoid takes binary targets and linear uses mean squared error.
-This implementation supports plain SGD without dropout. Completed batches
+Use Dropout2D before Flatten for channel dropout. Completed batches
 remain applied if a later batch fails. Keep inputs in rectangular NCHW order.
 
 Run `python benchmarks/cnn_mnist.py` after installing the checkout. This
@@ -345,7 +345,7 @@ ids = [memory.add(image, int(label)) for image, label in zip(old_X, old_y)]
 loss, used = memory.train_batch(new_X, new_y, k=1, lr=0.08)
 ```
 
-Use a softmax CNN without dropout, CHW images and integer class labels.
+Use a softmax CNN without dense-head dropout, CHW images and integer class labels.
 `model.encode(X)` returns the flattened features before the first dense layer.
 Ket stores these vectors and class indices, not raw images. Treat embeddings
 as sensitive data. A zero vector cannot be indexed or used for cosine search.
@@ -368,8 +368,74 @@ After the first prediction, encoding or training step, use
 `model.save("digits.axon")` and `restored = axon.load("digits.axon")`.
 The archive contains spatial weights and geometry, the native dense head,
 loss history and shuffle state. Saving replaces the destination atomically.
-Use trusted checkpoints on compatible platforms. Nonzero dropout is
+Use trusted checkpoints on compatible platforms. Nonzero dense-head dropout is
 unsupported. To reproduce the next epoch, pass the same data in the same
 order and reuse the training arguments. The archive excludes training data
 and Ket records. Reopen the existing collection against the restored model
 before further encoder updates.
+
+### CNN optimizers (1.3)
+
+```python
+model.train(images, labels, optimizer="adamw", weight_decay=0.01,
+            lr=0.001, batch=32, epochs=5)
+model.save("trained.axon")
+model = axon.load("trained.axon")
+model.train(images, labels, optimizer="adamw", weight_decay=0.01, lr=0.001)
+```
+
+Pass the same optimizer on each call. The default remains `"sgd"`.
+Both `"adam"` and `"adamw"` use betas (0.9, 0.999) and epsilon 1e-8.
+Only AdamW accepts nonzero decoupled weight decay (default zero), applied
+to kernels, dense weights and biases. The step counter advances once per
+batch. Changing optimizer, passing `reset=True`, or making an SGD replay
+update clears previous adaptive state. Changing the learning rate keeps it.
+
+Adaptive checkpoints store first and second moments and step count in a
+version 2 archive. Use a compatible 1.3 build to load them. Existing version
+1 CNN archives remain readable. Training arguments are supplied on each call.
+
+### BatchNorm2D (1.3)
+
+```python
+from axon import Sequential, Conv2D, BatchNorm2D, MaxPool2D, Flatten, Dense
+
+model = Sequential([
+    Conv2D(1, 8, 3), BatchNorm2D(8), MaxPool2D(2),
+    Flatten(), Dense(10, activation="softmax")
+])
+```
+
+Use `BatchNorm2D(channels, eps=1e-5, momentum=0.1)` after a spatial layer.
+It learns a scale and offset per channel. A convolution's built-in activation
+runs before the following normalization layer. During training each channel
+needs at least two values across batch and spatial dimensions, including the
+last minibatch. A 1×1 feature map therefore needs at least two images.
+
+Training normalizes with population variance. Running statistics use the
+sample variance and update as (1 − momentum) × old + momentum × batch.
+Prediction, encoding and replay use the stored statistics without updating
+them. Checkpoints preserve statistics and affine parameters. Use AXON 1.3
+when loading models containing this layer.
+
+### Spatial dropout (1.3)
+
+```python
+from axon import Sequential, Conv2D, BatchNorm2D, Dropout2D, MaxPool2D, Flatten, Dense
+
+model = Sequential([
+    Conv2D(1, 8, 3), BatchNorm2D(8), Dropout2D(0.25),
+    MaxPool2D(2), Flatten(), Dense(10, activation="softmax")
+], seed=42)
+```
+
+Place `Dropout2D(rate=0.5)` after a spatial layer and before `Flatten()`.
+The rate must be in [0, 1). During training each image and channel gets one
+independent decision. The whole channel is zeroed or scaled by 1/(1-rate).
+Backward uses the same mask and scale. A rate of zero is an identity.
+
+Prediction, encoding and Ket replay bypass spatial dropout. A model-local
+generator keeps masks independent of the shuffle sequence. Saving preserves
+its state so a restored model can reproduce the next training call. Use
+AXON 1.3 to read checkpoints with spatial dropout.
+The existing dense-only Dropout layer remains separate.

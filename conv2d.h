@@ -10,7 +10,7 @@ typedef struct {
 int ax_conv2d_shape(AxTensor x, AxTensor w, AxConv2D cfg, size_t out[4]);
 /* Cross-correlation without kernel reversal. Bias is NULL or a vector of O
    doubles. Destination is caller-owned and must be disjoint from all inputs.
-   No allocations. Validation failures leave destination data untouched. */
+   Threaded builds may create temporary workers. Validation failures leave destination data untouched. */
 int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
                       const AxTensor *bias, AxConv2D cfg);
 
@@ -20,3 +20,6 @@ int ax_conv2d_forward(AxTensor dst, AxTensor x, AxTensor w,
    Returns -1 before writing on invalid arguments, otherwise 0. */
 int ax_conv2d_backward(AxTensor dx, AxTensor dw, const AxTensor *db,
                        AxTensor x, AxTensor w, AxTensor dy, AxConv2D cfg);
+
+/* Diagnostic for the validated forward geometry. Zero means scalar only. */
+size_t ax_conv2d_simd_columns(size_t width, size_t kernel, AxConv2D cfg);

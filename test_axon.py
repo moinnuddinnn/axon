@@ -872,3 +872,189 @@ class CNNCheckpointTests(unittest.TestCase):
                     z.writestr("cnn.json",json.dumps({**json.loads(raw),key:value}))
                 with self.assertRaises(ValueError):
                     axon.load(path)
+
+
+class CNNAdaptiveTests(unittest.TestCase):
+    def test_resume_and_switch(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        X, y = CNNTrainingTests.X, CNNTrainingTests.y
+        for kind in ("adam", "adamw"):
+            model = CNNTrainingTests().make()
+            opts = dict(optimizer=kind, weight_decay=.01 if kind=="adamw" else 0, batch=2)
+            model.train(X,y,epochs=2,**opts)
+            self.assertEqual(model._adaptive[:2], (kind,6))
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"cnn"
+                model.save(path)
+                other = axon.load(path)
+            self.assertEqual(model._adaptive,other._adaptive)
+            self.assertEqual(model.train(X,y,**opts),other.train(X,y,**opts))
+            self.assertEqual(model.predict(X),other.predict(X))
+            model.train(X,y,reset=True,**opts)
+            self.assertEqual(model._adaptive[1],3)
+            model.train(X,y,optimizer="adamw" if kind=="adam" else "adam")
+            self.assertEqual(model._adaptive[1],1)
+            model.train(X,y)
+            self.assertIsNone(model._adaptive)
+
+    def test_validation(self):
+        X,y = CNNTrainingTests.X, CNNTrainingTests.y
+        model = CNNTrainingTests().make()
+        model.train(X,y,optimizer="adam")
+        state = model._adaptive
+        before = model.predict(X)
+        for opts in (dict(optimizer="unknown"), dict(optimizer="adam", weight_decay=.1),
+                     dict(optimizer="adamw", weight_decay=-.1), dict(reset=1),
+                     dict(optimizer="adamw",weight_decay=float("nan"))):
+            with self.assertRaises(ValueError):
+                model.train(X,y,**opts)
+        self.assertEqual(before,model.predict(X))
+        self.assertIs(state,model._adaptive)
+
+    def test_invalid_moments(self):
+        from zipfile import ZipFile
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        m = CNNTrainingTests().make()
+        m.train(CNNTrainingTests.X,CNNTrainingTests.y,optimizer="adam")
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"cnn"
+            m.save(path)
+            with ZipFile(path) as z:
+                entries = {name:z.read(name) for name in z.namelist()}
+            for data in (b"", b"\xff"*len(entries["moments.bin"])):
+                with ZipFile(path,"w") as z:
+                    for name, raw in entries.items():
+                        z.writestr(name,data if name=="moments.bin" else raw)
+                with self.assertRaises(ValueError):
+                    axon.load(path)
+
+
+class BatchNormTests(unittest.TestCase):
+    X, y = CNNTrainingTests.X, CNNTrainingTests.y
+
+    def make(self):
+        return axon.Sequential([axon.Conv2D(1,2,1), axon.BatchNorm2D(2),
+                                axon.MaxPool2D(2), axon.BatchNorm2D(2),
+                                axon.Flatten(), axon.Dense(2,activation="softmax")])
+
+    def test_resume(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        for kind in ("sgd","adam","adamw"):
+            model = self.make()
+            opts = dict(optimizer=kind,batch=3,lr=.003)
+            model.train(self.X,self.y,**opts)
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"norm.axon"
+                model.save(path)
+                other = axon.load(path)
+            self.assertEqual(model._norms,other._norms)
+            self.assertEqual(model.predict(self.X),other.predict(self.X))
+            self.assertEqual(model.train(self.X,self.y,**opts),other.train(self.X,self.y,**opts))
+            self.assertEqual(model.predict(self.X),other.predict(self.X))
+
+    def test_inference_and_failure(self):
+        from copy import deepcopy
+        model = self.make()
+        model.train(self.X,self.y)
+        stats = deepcopy(model._norms)
+        before = model.predict(self.X)
+        self.assertEqual(before[:1],model.predict(self.X[:1]))
+        model.encode(self.X)
+        with self.assertRaisesRegex(ValueError,"two values"):
+            model.train(self.X[:1],self.y[:1])
+        self.assertEqual(model._norms,stats)
+        self.assertEqual(model.predict(self.X),before)
+
+    def test_running_variance(self):
+        model = axon.Sequential([axon.Conv2D(1,1,1),axon.BatchNorm2D(1,momentum=1),
+                                 axon.Flatten(),axon.Dense(1)])
+        model._ops[0][1][0] = 1.
+        model.train([[[[1.,3.]]]], [1.])
+        self.assertEqual(model._norms[1][2:],([2.],[2.]))
+        model.train([[[[2.,2.]]]], [0.])
+        self.assertEqual(model._norms[1][3],[0.])
+
+    def test_invalid(self):
+        for kwargs in (dict(eps=0),dict(eps=float("inf")),dict(momentum=-1),
+                       dict(momentum=float("nan")),dict(momentum=1.1)):
+            with self.assertRaises(ValueError):
+                axon.BatchNorm2D(2,**kwargs)
+        with self.assertRaises(ValueError):
+            axon.Sequential([axon.Conv2D(1,2,1),axon.BatchNorm2D(3),
+                             axon.Flatten(),axon.Dense(1)])
+
+    def test_replay_identity(self):
+        from unittest.mock import Mock
+        model = self.make()
+        model.predict(self.X)
+        memory = axon.CNNReplayMemory(model, "bn", client=Mock(), create=True)
+        model._norms[1][2][0] += 1
+        with self.assertRaisesRegex(ValueError,"encoder changed"):
+            memory.search(self.X[0])
+
+
+class Dropout2DTests(unittest.TestCase):
+    X, y = CNNTrainingTests.X, CNNTrainingTests.y
+
+    def make(self, rate=.3):
+        return axon.Sequential([axon.Conv2D(1,4,1), axon.BatchNorm2D(4),
+                                axon.Dropout2D(rate), axon.AvgPool2D(2),
+                                axon.Dropout2D(rate), axon.Flatten(),
+                                axon.Dense(2,activation="softmax")])
+
+    def test_channel_mask(self):
+        import ann
+        shape = (2,2,1,3)
+        mask = bytes([0,1,1,0])
+        out = ann._dropout2d(list(range(12)),shape,mask,.5)
+        self.assertEqual(memoryview(out).cast("d").tolist(),
+                         [0,0,0,6,8,10,12,14,16,0,0,0])
+        for bad in (b"", bytes([1,1,1,2])):
+            with self.assertRaises(ValueError):
+                ann._dropout2d([1]*12,shape,bad,.5)
+
+    def test_identity_and_inference(self):
+        a, b = self.make(), self.make(0)
+        state = a._drop_rng.getstate()
+        self.assertEqual(a.predict(self.X),b.predict(self.X))
+        self.assertEqual(a.encode(self.X),b.encode(self.X))
+        self.assertEqual(a._drop_rng.getstate(),state)
+        self.assertNotEqual(a.train(self.X,self.y), b.train(self.X,self.y))
+        self.assertNotEqual(a._drop_rng.getstate(),state)
+        self.assertEqual(a._rng.getstate(),b._rng.getstate())
+
+    def test_resume(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        for kind in ("sgd","adam","adamw"):
+            model = self.make()
+            opts = dict(optimizer=kind,batch=2)
+            model.train(self.X,self.y,**opts)
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"cnn.axon"
+                model.save(path)
+                restored = axon.load(path)
+            self.assertEqual(model.predict(self.X),restored.predict(self.X))
+            self.assertEqual(model.train(self.X,self.y,**opts),restored.train(self.X,self.y,**opts))
+            self.assertEqual(model.predict(self.X),restored.predict(self.X))
+            self.assertEqual(model._drop_rng.getstate(),restored._drop_rng.getstate())
+
+    def test_failed_batch(self):
+        net = axon.Sequential([axon.Conv2D(1,2,1), axon.Dropout2D(),
+                               axon.MaxPool2D(2), axon.BatchNorm2D(2),
+                               axon.Flatten(), axon.Dense(1)])
+        state = net._drop_rng.getstate()
+        with self.assertRaises(ValueError):
+            net.train(self.X[:1],[1])
+        self.assertEqual(state,net._drop_rng.getstate())
+
+    def test_invalid(self):
+        for rate in (-.1, 1, float("nan"), True):
+            with self.assertRaises(ValueError):
+                axon.Dropout2D(rate)
+        with self.assertRaises(ValueError):
+            axon.Sequential([axon.Conv2D(1,2,1), axon.Flatten(),
+                             axon.Dropout2D(.5), axon.Dense(1)])

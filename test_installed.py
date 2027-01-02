@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as root:
 
 # Require exact continuation on each packaged platform.
 images = [[[[x, x], [x, x]]] for x in (-1., 1., .5)]
-cnn = axon.Sequential([axon.Conv2D(1, 2, 1), axon.MaxPool2D(2),
+cnn = axon.Sequential([axon.Conv2D(1, 2, 1), axon.Dropout2D(.25), axon.MaxPool2D(2),
                        axon.Flatten(), axon.Dense(2, activation="softmax")])
 cnn.train(images, [0, 1, 1], batch=2)
 with tempfile.TemporaryDirectory() as root:
