@@ -770,3 +770,55 @@ class CNNTrainingTests(unittest.TestCase):
             m.train(self.X, self.y[:-1]+[2], batch=1)
         self.assertEqual(before, m.predict(self.X))
         self.assertEqual(m.loss_history, [])
+
+
+class CNNReplayTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        self.client = Mock()
+        self.col = self.client.create_collection.return_value
+        self.image = [[[1., 2.], [3., 4.]]]
+        self.model = axon.Sequential([axon.Conv2D(1,2,1), axon.Flatten(),
+                                      axon.Dense(3,activation="softmax")])
+        self.features = self.model.encode([self.image])
+        self.mem = axon.CNNReplayMemory(self.model, "test", create=True, client=self.client)
+        self.col.insert.return_value = 7
+        self.assertEqual(self.mem.add(self.image,1),7)
+        args, kwargs = self.col.insert.call_args
+        self.assertEqual(args[0], self.features[0])
+        self.record = SimpleNamespace(live=True, vector=args[0], **kwargs)
+        self.col.get.return_value = self.record
+        self.col.search.return_value = [SimpleNamespace(id=7, score=1.)]
+
+    def test_head_only(self):
+        head = self.model._dense
+        before = head.parameters()
+        expected = head.gradients(self.features*2, [2,1])
+        loss, ids = self.mem.train_batch([self.image],[2],lr=.05)
+        self.assertEqual(ids,[7])
+        self.assertGreater(loss,0)
+        self.assertEqual(head.parameters(),[p-.05*g for p,g in zip(before,expected)])
+        self.assertEqual(self.model.encode([self.image]),self.features)
+        self.assertEqual(self.mem.search(self.image)[0].label,1)
+
+    def test_explicit_ids(self):
+        self.assertEqual(self.mem.train_batch([self.image],[2],ids=[7,7])[1],[7,7])
+        self.assertEqual(self.mem.train_batch([self.image],[2],ids=[])[1],[])
+        self.col.search.assert_not_called()
+
+    def test_drift(self):
+        self.model.train([self.image],[0])
+        with self.assertRaisesRegex(ValueError,"encoder changed"):
+            self.mem.search(self.image)
+
+    def test_invalid(self):
+        before = self.model._dense.parameters()
+        for key, value in [("tag","wrong"), ("live",False), ("title","9"),
+                           ("vector",[0.]*8), ("vector",[1.])]:
+            saved = getattr(self.record,key)
+            setattr(self.record,key,value)
+            with self.assertRaises(ValueError):
+                self.mem.train_batch([self.image],[0])
+            setattr(self.record,key,saved)
+        self.assertEqual(before,self.model._dense.parameters())

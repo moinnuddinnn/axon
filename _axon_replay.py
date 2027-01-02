@@ -11,7 +11,7 @@ class ReplaySample:
     id: int
     features: tuple[float, ...]
     label: int
-    score: float
+    score: float | None
     gradient_cosine: float | None = None
 
 
@@ -186,3 +186,94 @@ def _diversify(model, ranked, k):
             cosine = math.fsum(a*b for a, b in zip(vectors[i], vectors[best], strict=True))
             distances[i] = min(distances[i], max(0., (1-cosine)/2))
     return chosen
+
+
+class CNNReplayMemory:
+    """Ket-backed latent replay. Only the dense head changes during replay."""
+
+    def __init__(self, model, name, *, create=False, client=None):
+        from _axon_cnn import CNN
+        from axon import Dropout
+        if not isinstance(model, CNN) or model._dense is None:
+            raise ValueError("build the CNN with predict, encode or train first")
+        if model._head[-1].activation != "softmax":
+            raise ValueError("CNN replay requires a softmax head")
+        if any(isinstance(l, Dropout) and l.rate for l in model._head):
+            raise ValueError("replay does not support dropout")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
+            raise ValueError("invalid memory name")
+        self.model = model
+        widths, _ = model._dense._layout()
+        self.width, self.classes = widths[0], widths[-1]
+        self._identity = self._fingerprint()
+        self.name = f"cnn1_{name}_{self._identity[:32]}"
+        if client is None:
+            from ket import Client
+            client = Client()
+        if create:
+            self._collection = client.create_collection(self.name, self.width)
+        elif self.name in client.list_collections():
+            self._collection = client.collection(self.name)
+        else:
+            raise ValueError("no memory for this encoder")
+
+    def _fingerprint(self):
+        from array import array
+        h = sha256(str((self.model._shape, self.classes)).encode())
+        for config, weights, bias in self.model._ops:
+            h.update(str(config).encode())
+            if weights is not None:
+                h.update(array("d", weights))
+                h.update(array("d", bias))
+        return h.hexdigest()
+
+    def _encode(self, images):
+        if self._fingerprint() != self._identity:
+            raise ValueError("CNN encoder changed, rebuild memory")
+        return self.model.encode(images)
+
+    def _label(self, label):
+        if type(label) is not int or not 0 <= label < self.classes:
+            raise ValueError("invalid class index")
+        return label
+
+    def add(self, image, label):
+        row = self._encode([image])[0]
+        if not any(row):
+            raise ValueError("cannot index a zero vector")
+        return self._collection.insert(row, title=str(self._label(label)), tag=self._identity)
+
+    def _get(self, index, score):
+        record = self._collection.get(index)
+        if (not record.live or record.tag != self._identity or
+                len(record.vector) != self.width or not any(record.vector) or
+                not all(type(x) in (float, int) and math.isfinite(x) for x in record.vector)):
+            raise ValueError("invalid CNN memory record")
+        return ReplaySample(index, tuple(record.vector), self._label(json.loads(record.title)), score)
+
+    def _nearest(self, row, k):
+        if type(k) is not int or not 1 <= k <= 1000 or not any(row):
+            raise ValueError("expected nonzero query and k in 1..1000")
+        return [self._get(hit.id, hit.score) for hit in self._collection.search(row, k=k)]
+
+    def search(self, image, k=2):
+        return self._nearest(self._encode([image])[0], k)
+
+    def train_batch(self, images, labels, *, lr=0.01, k=1, ids=None):
+        """Replay k neighbors per image, or explicit IDs. Use ids=[] for no replay."""
+        if type(lr) not in (int, float) or not math.isfinite(lr) or lr <= 0:
+            raise ValueError("invalid learning rate")
+        rows = self._encode(images)
+        targets = [self._label(y) for y in labels]
+        if len(targets) != len(rows):
+            raise ValueError("label count mismatch")
+        if ids is None:
+            samples = [sample for row in rows for sample in self._nearest(row, k)]
+        else:
+            samples = [self._get(i, None) for i in ids]
+        rows.extend(s.features for s in samples)
+        targets.extend(s.label for s in samples)
+        head = self.model._dense
+        loss, g, _ = head._cnn_grad(rows, targets)
+        head._cnn_sgd(g, lr)
+        return loss, [s.id for s in samples]

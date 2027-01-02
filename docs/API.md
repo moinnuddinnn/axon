@@ -294,7 +294,7 @@ Fitted and loaded models support `summary()` with task, widths and parameter cou
 Build a model with `Sequential` starting with `Conv2D`, followed by convolution
 or pooling layers, one `Flatten()`, and a dense head. See
 [the runnable example](../examples/cnn.py). The weights are randomly initialized.
-Use minibatch SGD to train the whole CNN. Checkpointing and replay remain dense-only.
+Use minibatch SGD to train the whole CNN. CNN checkpointing is not yet supported. For replay, see the frozen encoder API below.
 
 Pass a rectangular batch to `model.predict(images)` in NCHW order
 (batch, channels, height, width). For one grayscale image use `[[image]]`,
@@ -332,3 +332,32 @@ Run `python benchmarks/cnn_mnist.py` after installing the checkout. This
 downloads checksum-verified MNIST files into ~/.cache/axon/mnist and uses
 100 training and 20 held-out test examples per class. This small CPU run
 checks learning behavior. It is not a full-dataset benchmark.
+
+### CNN replay with a frozen encoder
+
+After initial training, install the optional Ket Python client and start a
+local Ket server. Use a new collection name on first creation.
+
+```python
+from axon import CNNReplayMemory
+
+memory = CNNReplayMemory(model, "digits", create=True)
+ids = [memory.add(image, int(label)) for image, label in zip(old_X, old_y)]
+loss, used = memory.train_batch(new_X, new_y, k=1, lr=0.08)
+```
+
+Use a softmax CNN without dropout, CHW images and integer class labels.
+`model.encode(X)` returns the flattened features before the first dense layer.
+Ket stores these vectors and class indices, not raw images. Treat embeddings
+as sensitive data. A zero vector cannot be indexed or used for cosine search.
+
+`memory.train_batch` updates only the dense head. It retrieves k neighbors per
+new image, allows duplicate hits and returns the loss and selected IDs. Pass
+`ids=[...]` for explicit records or `ids=[]` to train without replay. Use
+`memory.search(image, k=2)` to inspect hits. ReplaySample.features contains
+the stored embedding. Reopen with create=False and the same encoder and label
+mapping. Keep the mapping consistent yourself. Calling model.train can change
+the encoder and invalidate the collection. Rebuild memory if that happens.
+Ket persistence does not save the CNN itself.
+
+Run [the two-stage MNIST comparison](cnn_replay.md) to compare strategies.

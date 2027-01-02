@@ -123,7 +123,11 @@ class CNN:
     def predict(self, images):
         return self._forward(*_batch(images))
 
-    def _forward(self, shape, values, labels=None, lr=None):
+    def encode(self, images):
+        """Return flattened spatial features before the first dense layer."""
+        return self._forward(*_batch(images), encode=True)
+
+    def _forward(self, shape, values, labels=None, lr=None, encode=False):
         from axon import Dense, Sequential
         tape = []
         chw = shape[1:]
@@ -151,7 +155,9 @@ class CNN:
                 layers.append(layer)
             head = Sequential(layers, seed=self._seed, loss=self._loss)
         rows = [values[i:i+width] for i in range(0, len(values), width)]
-        if labels is None:
+        if encode:
+            result = rows
+        elif labels is None:
             result = head.predict(rows)
         else:
             result, dense_grad, signal = head._cnn_grad(rows, labels)

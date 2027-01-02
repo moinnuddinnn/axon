@@ -74,6 +74,6 @@ from _axon_data import Dataset, Classifier, Regressor, load
 
 __all__ += ["Dataset", "Classifier", "Regressor"]
 
-from _axon_replay import ReplayMemory, ReplaySample
+from _axon_replay import ReplayMemory, ReplaySample, CNNReplayMemory
 
-__all__ += ["ReplayMemory", "ReplaySample"]
+__all__ += ["ReplayMemory", "ReplaySample", "CNNReplayMemory"]
