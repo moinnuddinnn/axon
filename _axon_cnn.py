@@ -1,6 +1,6 @@
 """NCHW model declarations and inference using AXON's native kernels."""
 from dataclasses import dataclass
-from math import prod, sqrt
+from math import prod, sqrt, isfinite
 from random import Random
 from ann import _spatial
 
@@ -78,7 +78,7 @@ def _batch(images):
 
 
 class CNN:
-    """Inference model. First successful prediction fixes the CHW dimensions."""
+    """Minibatch SGD model. First successful prediction fixes the CHW dimensions."""
 
     def __init__(self, layers, seed, loss):
         from axon import Dense, Dropout
@@ -90,6 +90,8 @@ class CNN:
                 isinstance(l, (Dense, Dropout)) for l in self._head):
             raise ValueError("Flatten must be followed by a dense head")
         self._ops = []
+        self.loss_history = []
+        self._rng = Random(seed)
         self._channels = channels = layers[0].in_channels
         self._seed, self._loss = seed, loss
         self._shape = self._dense = None
@@ -119,14 +121,19 @@ class CNN:
             self._ops.append(((channels, kh, kw, *stride, *pad, mode), weights, bias))
 
     def predict(self, images):
+        return self._forward(*_batch(images))
+
+    def _forward(self, shape, values, labels=None, lr=None):
         from axon import Dense, Sequential
-        shape, values = _batch(images)
+        tape = []
         chw = shape[1:]
         if shape[1] != self._channels or (self._shape and chw != self._shape):
             raise ValueError("input channel or image shape mismatch")
         for config, weights, bias in self._ops:
             n, _, h, w = shape
             c, kh, kw, sh, sw, ph, pw, _ = config
+            if labels is not None:
+                tape.append((values, shape, config, weights, bias))
             values = _spatial(values, shape, config, weights, bias)
             shape = (n, c, 1+(h+2*ph-kh)//sh, 1+(w+2*pw-kw)//sw)
         width = prod(shape[1:])
@@ -143,6 +150,79 @@ class CNN:
                     size = layer.outputs
                 layers.append(layer)
             head = Sequential(layers, seed=self._seed, loss=self._loss)
-        result = head.predict([values[i:i+width] for i in range(0, len(values), width)])
+        rows = [values[i:i+width] for i in range(0, len(values), width)]
+        if labels is None:
+            result = head.predict(rows)
+        else:
+            result, dense_grad, signal = head._cnn_grad(rows, labels)
+            # Compute all gradients using pre-update weights. Only commit
+            # after every candidate parameter has passed finite checks.
+            proposed = self._ops.copy()
+            for i in reversed(range(len(tape))):
+                inputs, dims, config, weights, bias = tape[i]
+                signal, dw, db = _spatial(inputs, dims, config, weights, bias, signal)
+                if weights is not None:
+                    proposed[i] = (config, _step(weights, dw, lr), _step(bias, db, lr))
+            head._cnn_sgd(dense_grad, lr)
+            self._ops = proposed
         self._shape, self._dense = chw, head
         return result
+
+    def train(self, X, y, *, epochs=1, lr=0.01, batch=32, shuffle=True, verbose=False):
+        """Return the final epoch's sample-weighted mean pre-update loss."""
+        from axon import Dropout
+        if any(isinstance(layer, Dropout) and layer.rate for layer in self._head):
+            raise ValueError("CNN training does not yet support dropout")
+        if any(type(v) is not int or v < 1 for v in (epochs, batch)):
+            raise ValueError("epochs and batch must be positive integers")
+        if type(lr) not in (int, float) or not isfinite(lr) or lr <= 0:
+            raise ValueError("lr must be positive and finite")
+        n = len(X)
+        if not n or len(y) != n:
+            raise ValueError("expected equally sized nonempty inputs and labels")
+        labels = self._targets(y)
+        for epoch in range(epochs):
+            order = list(range(n))
+            if shuffle:
+                self._rng.shuffle(order)
+            mean = 0.0
+            for start in range(0, n, batch):
+                ids = order[start:start+batch]
+                shape, values = _batch([X[i] for i in ids])
+                loss = self._forward(shape, values, [labels[i] for i in ids], lr)
+                mean += loss * (len(ids) / n)
+            self.loss_history.append(mean)
+            if verbose:
+                print(f"epoch {epoch+1}  loss {mean:.6f}")
+        return mean
+
+    def _targets(self, y):
+        head = self._head[-1]
+        width = head.outputs or head.inputs
+        labels = []
+        for v in y:
+            if not hasattr(v, "__len__"):
+                value = float(v)
+                if head.activation == "softmax":
+                    if not value.is_integer() or not 0 <= value < width:
+                        raise ValueError("invalid class index")
+                    labels.append(int(value))
+                    continue
+                row = [value]
+            else:
+                row = list(map(float, v))
+            if len(row) != width or not all(map(isfinite, row)):
+                raise ValueError("invalid target shape or value")
+            if head.activation != "linear" and any(not 0 <= a <= 1 for a in row):
+                raise ValueError("classification targets must be in [0, 1]")
+            if head.activation == "softmax" and abs(sum(row)-1) > 1e-7:
+                raise ValueError("class probabilities must sum to one")
+            labels.append(row)
+        return labels
+
+
+def _step(params, gradients, lr):
+    updated = [p-lr*g for p, g in zip(params, gradients, strict=True)]
+    if not all(map(isfinite, updated)):
+        raise FloatingPointError("nonfinite CNN update")
+    return updated

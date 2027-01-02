@@ -289,13 +289,12 @@ checkpoint. It can cost more than the default single training call.
 History and best epoch are reset on refit and excluded from saved archives.
 Fitted and loaded models support `summary()` with task, widths and parameter count.
 
-## CNN inference preview
+## CNN inference and training
 
 Build a model with `Sequential` starting with `Conv2D`, followed by convolution
 or pooling layers, one `Flatten()`, and a dense head. See
 [the runnable example](../examples/cnn.py). The weights are randomly initialized.
-This preview supports prediction only. Training, checkpointing and replay
-remain available through the existing dense API only.
+Use minibatch SGD to train the whole CNN. Checkpointing and replay remain dense-only.
 
 Pass a rectangular batch to `model.predict(images)` in NCHW order
 (batch, channels, height, width). For one grayscale image use `[[image]]`,
@@ -313,3 +312,23 @@ the channel count and spatial dimensions. Batch size may vary.
 
 Spatial kernels run in C17. Python currently copies intermediate lists between
 layers. No NumPy or PyTorch installation is needed.
+
+### CNN training
+
+```python
+loss = model.train(images, labels, epochs=5, batch=32, lr=0.1, verbose=True)
+print(model.loss_history)
+```
+
+Each epoch shuffles using a model-local generator unless `shuffle=False`.
+Each minibatch updates convolution and dense parameters together. The return
+value is the final epoch's sample-weighted mean of pre-update losses.
+History persists across calls. Softmax accepts class indices or probability
+vectors, sigmoid takes binary targets and linear uses mean squared error.
+This implementation supports plain SGD without dropout. Completed batches
+remain applied if a later batch fails. Keep inputs in rectangular NCHW order.
+
+Run `python benchmarks/cnn_mnist.py` after installing the checkout. This
+downloads checksum-verified MNIST files into ~/.cache/axon/mnist and uses
+100 training and 20 held-out test examples per class. This small CPU run
+checks learning behavior. It is not a full-dataset benchmark.

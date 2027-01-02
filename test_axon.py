@@ -718,3 +718,55 @@ class CNNTests(unittest.TestCase):
         for weights, bias in [([], [0]), ([1], []), ([1,2], [0])]:
             with self.assertRaises(ValueError):
                 _spatial([1], (1,1,1,1), (1,1,1,1,1,0,0,0), weights, bias)
+
+
+class CNNTrainingTests(unittest.TestCase):
+    X = [[[[v, v], [v, v]]] for v in (-1., 1., -.5, .5, 1.)]
+    y = [0, 1, 0, 1, 1]
+
+    def make(self, output="softmax"):
+        return axon.Sequential([axon.Conv2D(1, 3, 1), axon.AvgPool2D(2),
+                                axon.Flatten(), axon.Dense(2 if output=="softmax" else 1,
+                                                           activation=output)])
+
+    def test_updates(self):
+        m = self.make()
+        m.predict(self.X)
+        weights = m._ops[0][1].copy()
+        params = m._dense.parameters()
+        loss = m.train(self.X, self.y, epochs=12, batch=2, lr=.1)
+        self.assertNotEqual(weights, m._ops[0][1])
+        self.assertNotEqual(params, m._dense.parameters())
+        self.assertEqual(loss, m.loss_history[-1])
+        self.assertLess(loss, m.loss_history[0])
+        other = self.make()
+        for _ in range(12):
+            other.train(self.X, self.y, batch=2, lr=.1)
+        self.assertEqual(m.predict(self.X), other.predict(self.X))
+
+    def test_partial_batch(self):
+        for output in ("softmax", "sigmoid", "linear"):
+            a, b = self.make(output), self.make(output)
+            loss = a.train(self.X, self.y, batch=4, shuffle=False)
+            first = b.train(self.X[:4], self.y[:4], shuffle=False)
+            last = b.train(self.X[4:], self.y[4:], shuffle=False)
+            self.assertAlmostEqual(loss, (4*first+last)/5)
+            self.assertEqual(a.predict(self.X), b.predict(self.X))
+
+    def test_relu_mask(self):
+        m = axon.Sequential([axon.Conv2D(1,1,1,activation="relu"),
+                             axon.Flatten(), axon.Dense(1)])
+        m._ops[0][1][0] = 1.
+        m.train(self.X[:1], [1.])
+        self.assertEqual(m._ops[0][1:], ([1.], [0.]))
+
+    def test_invalid(self):
+        m = self.make()
+        before = m.predict(self.X)
+        for opts in (dict(lr=float("nan")), dict(lr=0), dict(epochs=0), dict(batch=-1)):
+            with self.assertRaises(ValueError):
+                m.train(self.X,self.y,**opts)
+        with self.assertRaises(ValueError):
+            m.train(self.X, self.y[:-1]+[2], batch=1)
+        self.assertEqual(before, m.predict(self.X))
+        self.assertEqual(m.loss_history, [])

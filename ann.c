@@ -543,7 +543,64 @@ static PyObject *ann_trainable_count(ANN *s, PyObject *unused) {
     return PyLong_FromSsize_t(count);
 }
 
+/* Return loss, dense gradients and the upstream signal without updating. */
+static PyObject *cnn_grad(ANN *self, PyObject *args) {
+    PyObject *features, *labels, *result = NULL;
+    if (!PyArg_ParseTuple(args, "OO", &features, &labels)) return NULL;
+    Axon *s = &self->core;
+    Py_ssize_t rows, n;
+    double *x = read_data(features,s->size[0],&rows,0);
+    if (!x) return NULL;
+    double *y = read_data(labels,s->size[s->n-1],&n,s->task==MULTI);
+    double *dx = NULL, *g = NULL, loss = 0;
+    if (!y) goto done;
+    if (rows != n || rows > PY_SSIZE_T_MAX/s->size[0]) {
+        failed(AX_INVALID);
+        goto done;
+    }
+    Py_ssize_t count = rows*s->size[0];
+    dx = PyMem_Calloc(count,sizeof(double));
+    g = PyMem_Calloc(s->np,sizeof(double));
+    if (!dx || !g) { PyErr_NoMemory(); goto done; }
+    if (failed(axon_loss_gradients(s,x,y,rows,g,dx,&loss))) goto done;
+    PyObject *params = copy_vector(g,s->np);
+    if (!params) goto done;
+    PyObject *signal = copy_vector(dx,count);
+    if (!signal) { Py_DECREF(params); goto done; }
+    result = Py_BuildValue("dNN",loss,params,signal);
+done:
+    PyMem_Free(x); PyMem_Free(y); PyMem_Free(dx); PyMem_Free(g);
+    return result;
+}
+
+static PyObject *cnn_sgd(ANN *self, PyObject *args) {
+    PyObject *gradient;
+    double lr;
+    if (!PyArg_ParseTuple(args,"Od",&gradient,&lr)) return NULL;
+    Axon *s = &self->core;
+    if (!isfinite(lr) || lr<=0 || s->work.busy || s->frozen || s->moments) {
+        failed(AX_INVALID);
+        return NULL;
+    }
+    double *next = PyMem_Calloc(s->np,sizeof(double));
+    if (!next) return PyErr_NoMemory();
+    if (read_row(gradient,next,(int)s->np)) { PyMem_Free(next); return NULL; }
+    for (ptrdiff_t i=0; i<s->np; ++i) {
+        next[i] = s->p[i] - lr*next[i];
+        if (!isfinite(next[i])) {
+            PyMem_Free(next);
+            failed(AX_NUMERIC);
+            return NULL;
+        }
+    }
+    memcpy(s->p,next,s->np*sizeof(double));
+    PyMem_Free(next);
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef methods[] = {
+    {"_cnn_grad", (PyCFunction)cnn_grad, METH_VARARGS, NULL},
+    {"_cnn_sgd", (PyCFunction)cnn_sgd, METH_VARARGS, NULL},
     {"freeze", (PyCFunction)ann_freeze, METH_O, "Freeze a dense layer by index, including biases."},
     {"unfreeze", (PyCFunction)ann_unfreeze, METH_O, "Enable updates for a dense layer."},
     {"clear_workspace", (PyCFunction)ann_clear_workspace, METH_NOARGS, "Release cached training buffers."},
@@ -594,10 +651,10 @@ static int spatial_size_ok(const size_t shape[4]) {
    even when called independently of the Python model builder. */
 static PyObject *spatial(PyObject *module, PyObject *args) {
     (void)module;
-    PyObject *values, *weights, *bias, *result = NULL;
+    PyObject *upstream = NULL, *values, *weights, *bias, *result = NULL;
     int n,c,h,width,o,kh,kw,sh,sw,ph,pw,mode;
-    if (!PyArg_ParseTuple(args, "O(iiii)(iiiiiiii)OO", &values,&n,&c,&h,&width,
-                          &o,&kh,&kw,&sh,&sw,&ph,&pw,&mode,&weights,&bias))
+    if (!PyArg_ParseTuple(args, "O(iiii)(iiiiiiii)OO|O", &values,&n,&c,&h,&width,
+                          &o,&kh,&kw,&sh,&sw,&ph,&pw,&mode,&weights,&bias,&upstream))
         return NULL;
     /* Modes: linear convolution, ReLU convolution, max pool, mean pool. */
     if (n<=0 || c<=0 || h<=0 || width<=0 || o<=0 || kh<=0 || kw<=0 ||
@@ -610,6 +667,7 @@ static PyObject *spatial(PyObject *module, PyObject *args) {
     AxConv2D conv = {sh,sw,ph,pw};
     AxPool2D pool = {kh,kw,sh,sw, mode==2 ? AX_POOL_MAX : AX_POOL_AVG};
     AxTensor x = {0}, w = {0}, b = {0}, y = {0};
+    AxTensor dx={0}, dw={0}, db={0}, mask={0};
     if (!spatial_size_ok(xs)) goto invalid;
     x = ax_tensor_alloc(4,xs);
     if (!x.data) goto memory;
@@ -625,6 +683,37 @@ static PyObject *spatial(PyObject *module, PyObject *args) {
     if (!spatial_size_ok(ys)) goto invalid;
     y = ax_tensor_alloc(4,ys);
     if (!y.data) goto memory;
+    if (upstream) {
+        dx = ax_tensor_alloc(4,xs);
+        if (!dx.data) goto memory;
+        if (read_row(upstream,y.data,(int)y.count)) goto done;
+        if (mode < 2) {
+            dw = ax_tensor_alloc(4,ws);
+            db = ax_tensor_alloc(1,ws);
+            if (!dw.data || !db.data) goto memory;
+            if (mode==1) {
+                mask = ax_tensor_alloc(4,ys);
+                if (!mask.data) goto memory;
+                if (ax_conv2d_forward(mask,x,w,&b,conv)) goto invalid;
+                for (size_t i=0; i<y.count; ++i)
+                    if (mask.data[i]<=0) y.data[i]=0;
+            }
+            if (ax_conv2d_backward(dx,dw,&db,x,w,y,conv)) goto invalid;
+        } else if (ax_pool2d_backward(dx,x,y,pool)) goto invalid;
+        AxTensor grads[] = {dx,dw,db};
+        result = PyTuple_New(3);
+        if (!result) goto done;
+        for (int k=0; k<3; ++k) {
+            for (size_t j=0; j<grads[k].count; ++j)
+                if (!isfinite(grads[k].data[j])) {
+                    Py_CLEAR(result); failed(AX_NUMERIC); goto done;
+                }
+            PyObject *part = copy_vector(grads[k].data,(Py_ssize_t)grads[k].count);
+            if (!part) { Py_CLEAR(result); goto done; }
+            PyTuple_SET_ITEM(result,k,part);
+        }
+        goto done;
+    }
     if (mode<2 ? ax_conv2d_forward(y,x,w,&b,conv) : ax_pool2d_forward(y,x,pool))
         goto invalid;
     for (size_t i=0; i<y.count; ++i) {
@@ -639,6 +728,7 @@ invalid:
 memory:
     PyErr_NoMemory();
 done:
+    free(dx.data); free(dw.data); free(db.data); free(mask.data);
     free(x.data); free(w.data); free(b.data); free(y.data);
     return result;
 }

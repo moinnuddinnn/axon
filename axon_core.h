@@ -77,3 +77,6 @@ void axon_initialize_weights(Axon *s, const int *he);
    Supply rows * size[0] doubles disjoint from inputs, parameters and g. */
 int axon_gradients_with_input(const Axon *s, const double *X, const double *y,
                               ptrdiff_t rows, double *g, double *dx);
+/* Same as axon_gradients_with_input, with optional pre-update mean loss. */
+int axon_loss_gradients(const Axon *s, const double *X, const double *y,
+                        ptrdiff_t rows, double *g, double *dx, double *loss);
