@@ -120,6 +120,11 @@ class CNN:
                 raise ValueError("expected convolution or pooling before Flatten")
             self._ops.append(((channels, kh, kw, *stride, *pad, mode), weights, bias))
 
+    def save(self, path):
+        """Atomically save the initialized network and training state."""
+        from _axon_checkpoint import save_cnn
+        save_cnn(self, path)
+
     def predict(self, images):
         return self._forward(*_batch(images))
 
@@ -138,7 +143,7 @@ class CNN:
             c, kh, kw, sh, sw, ph, pw, _ = config
             if labels is not None:
                 tape.append((values, shape, config, weights, bias))
-            values = _spatial(values, shape, config, weights, bias)
+            values = memoryview(_spatial(values, shape, config, weights, bias)).cast("d")
             shape = (n, c, 1+(h+2*ph-kh)//sh, 1+(w+2*pw-kw)//sw)
         width = prod(shape[1:])
         head = self._dense
@@ -156,7 +161,7 @@ class CNN:
             head = Sequential(layers, seed=self._seed, loss=self._loss)
         rows = [values[i:i+width] for i in range(0, len(values), width)]
         if encode:
-            result = rows
+            result = [row.tolist() for row in rows]
         elif labels is None:
             result = head.predict(rows)
         else:

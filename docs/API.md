@@ -294,7 +294,7 @@ Fitted and loaded models support `summary()` with task, widths and parameter cou
 Build a model with `Sequential` starting with `Conv2D`, followed by convolution
 or pooling layers, one `Flatten()`, and a dense head. See
 [the runnable example](../examples/cnn.py). The weights are randomly initialized.
-Use minibatch SGD to train the whole CNN. CNN checkpointing is not yet supported. For replay, see the frozen encoder API below.
+Use minibatch SGD to train the whole CNN. For replay, see the frozen encoder API below.
 
 Pass a rectangular batch to `model.predict(images)` in NCHW order
 (batch, channels, height, width). For one grayscale image use `[[image]]`,
@@ -310,8 +310,7 @@ the channel count and spatial dimensions. Batch size may vary.
   Explicit `Dense(inputs, outputs)` is still supported. Width checks occur on
   first prediction. The maximum flattened width is 100,000.
 
-Spatial kernels run in C17. Python currently copies intermediate lists between
-layers. No NumPy or PyTorch installation is needed.
+Spatial kernels run in C17. Packed double buffers carry activations between spatial layers. No NumPy or PyTorch installation is needed.
 
 ### CNN training
 
@@ -361,3 +360,16 @@ the encoder and invalidate the collection. Rebuild memory if that happens.
 Ket persistence does not save the CNN itself.
 
 Run [the two-stage MNIST comparison](cnn_replay.md) to compare strategies.
+
+
+### CNN checkpoints
+
+After the first prediction, encoding or training step, use
+`model.save("digits.axon")` and `restored = axon.load("digits.axon")`.
+The archive contains spatial weights and geometry, the native dense head,
+loss history and shuffle state. Saving replaces the destination atomically.
+Use trusted checkpoints on compatible platforms. Nonzero dropout is
+unsupported. To reproduce the next epoch, pass the same data in the same
+order and reuse the training arguments. The archive excludes training data
+and Ket records. Reopen the existing collection against the restored model
+before further encoder updates.

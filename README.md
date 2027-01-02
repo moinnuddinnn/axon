@@ -1,13 +1,13 @@
 # AXON
 
-**AXON 1.1.0** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.1.0/examples/replay.py)
+**AXON 1.2.0rc1** · [Continual learning report](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/research.md) · [Replay API](https://github.com/moinnuddinnn/axon/blob/v1.1.0/docs/API.md#persistent-replay-with-ket) · [Headless example](https://github.com/moinnuddinnn/axon/blob/v1.1.0/examples/replay.py)
 
 [![PyPI](https://img.shields.io/pypi/v/axon-nn.svg)](https://pypi.org/project/axon-nn/)
 [![Native tests](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml/badge.svg)](https://github.com/moinnuddinnn/axon/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/moinnuddinnn/axon/blob/main/LICENSE)
 
-Train a fully connected neural network with one Python import. AXON runs
-forward passes, backpropagation and optimizer updates on the CPU in C17.
+Train dense and convolutional networks on the CPU. AXON pairs a Python API
+with native C17 kernels for forward passes and backpropagation.
 It takes Python lists or CSV files and requires no third-party Python packages at runtime.
 
 [API guide](https://github.com/moinnuddinnn/axon/blob/main/docs/API.md) · [Examples](https://github.com/moinnuddinnn/axon/tree/main/examples) · [Verification in Colab](https://colab.research.google.com/github/moinnuddinnn/axon/blob/main/notebooks/verification.ipynb) · [Benchmarks](https://github.com/moinnuddinnn/axon/blob/main/docs/benchmark.md) · [Releases](https://github.com/moinnuddinnn/axon/releases)
@@ -22,6 +22,30 @@ Install **`axon-nn`** and import **`axon`**. Use a fresh virtual environment
 to avoid conflicts with other packages named `axon` or `ann`.
 Version 1.1.0 includes wheels for CPython 3.11–3.14 on Linux x86-64,
 Windows x86-64 and macOS Apple silicon.
+
+## CNNs in the 1.2 release candidate
+
+Install the checkout with `python -m pip install .` to try CNNs. The PyPI
+command above installs the latest stable release.
+
+```python
+import axon
+
+model = axon.Sequential([
+    axon.Conv2D(1, 6, 3, stride=2, activation="relu"),
+    axon.MaxPool2D(2), axon.Flatten(), axon.Dense(10, activation="softmax")
+])
+# images: [batch, channels, height, width], labels: integer class IDs
+# model.train(images, labels, epochs=5, batch=32, lr=0.1)
+# model.save("digits.axon")
+# restored = axon.load("digits.axon")
+```
+
+Run `python examples/cnn.py` for inference or `python benchmarks/cnn_mnist.py`
+to train on a balanced MNIST subset. CNN training currently uses plain SGD
+without dropout. Ket is optional for replay.
+
+[CNN API](docs/API.md#cnn-inference-and-training) · [PyTorch checks](verification/cnn_parity.md) · [Replay experiment](docs/cnn_replay.md)
 
 ## Learn XOR in five lines
 
@@ -42,7 +66,7 @@ can fit four training points. For a held-out evaluation, try the CSV example bel
 | Start with | Use it for |
 | --- | --- |
 | `Classifier` or `Regressor` | Split tabular data, fit preprocessing on training rows and evaluate predictions |
-| `Sequential` | Configure dense layers, activations and dropout individually |
+| `Sequential` | Build dense networks or NCHW convolutional classifiers |
 | `ANN` | Specify layer widths and train directly on arrays of values |
 
 ## Try the two rings project

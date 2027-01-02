@@ -339,6 +339,9 @@ def load(path):
             return _native_load(path)
     try:
         with zipfile.ZipFile(path) as z:
+            if sorted(z.namelist()) == ["cnn.json", "network.bin"]:
+                from _axon_checkpoint import load_cnn
+                return load_cnn(z)
             if sorted(z.namelist()) != ["metadata.json", "network.bin"]:
                 raise ValueError("invalid estimator archive")
             if any(i.compress_type != zipfile.ZIP_STORED for i in z.infolist()):

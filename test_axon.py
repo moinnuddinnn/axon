@@ -822,3 +822,49 @@ class CNNReplayTests(unittest.TestCase):
                 self.mem.train_batch([self.image],[0])
             setattr(self.record,key,saved)
         self.assertEqual(before,self.model._dense.parameters())
+
+
+class CNNCheckpointTests(unittest.TestCase):
+    def test_resume(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        X, y = CNNTrainingTests.X, CNNTrainingTests.y
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"model.axon"
+            for pool in (axon.MaxPool2D, axon.AvgPool2D):
+                m = axon.Sequential([axon.Conv2D(1,3,1,activation="relu"),pool(2),
+                                     axon.Flatten(),axon.Dense(4,activation="tanh"),
+                                     axon.Dense(2,activation="softmax")])
+                with self.assertRaises(ValueError):
+                    m.save(path)
+                m.train(X,y,epochs=3,batch=2)
+                m.save(path)
+                other = axon.load(path)
+                self.assertEqual(m.encode(X),other.encode(X))
+                self.assertEqual(m.predict(X),other.predict(X))
+                self.assertEqual(m.train(X,y,batch=2),other.train(X,y,batch=2))
+                self.assertEqual(m.loss_history,other.loss_history)
+                self.assertEqual(m.predict(X),other.predict(X))
+                other.save(path)
+                self.assertEqual(m.predict(X),axon.load(path).predict(X))
+
+    def test_invalid_archive(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import json
+        from zipfile import ZipFile
+        model = CNNTrainingTests().make()
+        model.predict(CNNTrainingTests.X)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"cnn.axon"
+            model.save(path)
+            with ZipFile(path) as z:
+                raw = z.read("cnn.json")
+                native = z.read("network.bin")
+            for key, value in (("version",99),("shape",[1,20,20]),("ops",[]),
+                               ("history",[float("nan")]),("rng",[3,[],None])):
+                with ZipFile(path,"w") as z:
+                    z.writestr("network.bin",native)
+                    z.writestr("cnn.json",json.dumps({**json.loads(raw),key:value}))
+                with self.assertRaises(ValueError):
+                    axon.load(path)

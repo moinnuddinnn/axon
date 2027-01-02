@@ -27,3 +27,16 @@ with tempfile.TemporaryDirectory() as root:
     assert restored.frozen_layers() == [0] and restored.encode(rows) == keys
     assert restored.train_batch(rows, [1, 2]) == net.train_batch(rows, [1, 2])
     assert restored.parameters() == net.parameters()
+
+# Require exact continuation on each packaged platform.
+images = [[[[x, x], [x, x]]] for x in (-1., 1., .5)]
+cnn = axon.Sequential([axon.Conv2D(1, 2, 1), axon.MaxPool2D(2),
+                       axon.Flatten(), axon.Dense(2, activation="softmax")])
+cnn.train(images, [0, 1, 1], batch=2)
+with tempfile.TemporaryDirectory() as root:
+    path = Path(root)/"cnn.axon"
+    cnn.save(path)
+    restored = axon.load(path)
+    assert cnn.predict(images) == restored.predict(images)
+    assert cnn.train(images, [0,1,1], batch=2) == restored.train(images, [0,1,1], batch=2)
+    assert cnn.predict(images) == restored.predict(images)

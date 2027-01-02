@@ -111,6 +111,18 @@ static void ann_dealloc(ANN *s) {
 
 /* copy one row (a list, or a bare number when width is 1) into out */
 static int read_row(PyObject *o, double *out, int width) {
+    if (PyMemoryView_Check(o)) {
+        Py_buffer buf;
+        if (PyObject_GetBuffer(o, &buf, PyBUF_FORMAT | PyBUF_STRIDES)) return -1;
+        if (buf.ndim == 1 && buf.format && !strcmp(buf.format, "d") &&
+            buf.len == (Py_ssize_t)width * (Py_ssize_t)sizeof(double) &&
+            PyBuffer_IsContiguous(&buf, 'C')) {
+            memcpy(out, buf.buf, (size_t)buf.len);
+            PyBuffer_Release(&buf);
+            goto validate;
+        }
+        PyBuffer_Release(&buf);
+    }
     if (width == 1 && PyNumber_Check(o) && !PySequence_Check(o)) {
         out[0] = PyFloat_AsDouble(o);
     } else {
@@ -130,6 +142,7 @@ static int read_row(PyObject *o, double *out, int width) {
         Py_DECREF(r);
     }
     if (PyErr_Occurred()) return -1;
+validate:
     for (int i = 0; i < width; i++)
         if (!isfinite(out[i])) {
             PyErr_SetString(PyExc_ValueError, "data contains NaN or infinity");
@@ -578,7 +591,7 @@ static PyObject *cnn_sgd(ANN *self, PyObject *args) {
     double lr;
     if (!PyArg_ParseTuple(args,"Od",&gradient,&lr)) return NULL;
     Axon *s = &self->core;
-    if (!isfinite(lr) || lr<=0 || s->work.busy || s->frozen || s->moments) {
+    if (!isfinite(lr) || lr<=0 || s->work.busy || s->frozen || s->step) {
         failed(AX_INVALID);
         return NULL;
     }
@@ -720,7 +733,7 @@ static PyObject *spatial(PyObject *module, PyObject *args) {
         if (!isfinite(y.data[i])) { failed(AX_NUMERIC); goto done; }
         if (mode==1 && y.data[i]<0) y.data[i]=0;
     }
-    result = copy_vector(y.data,(Py_ssize_t)y.count);
+    result = PyBytes_FromStringAndSize((const char *)y.data, (Py_ssize_t)(y.count*sizeof(double)));
     goto done;
 invalid:
     PyErr_SetString(PyExc_ValueError,"invalid or oversized spatial tensor");
