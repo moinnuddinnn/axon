@@ -673,3 +673,202 @@ class MemoryTests(unittest.TestCase):
             ranked = self.memory.select([1, 0], 1, k=4, strategy="interference")
             self.assertEqual([s.id for s in ranked], [2, 1, 3])
             self.assertIsNone(ranked[-1].gradient_cosine)
+
+
+class CNNTests(unittest.TestCase):
+    def test_batch(self):
+        layers = [axon.Conv2D(1, 2, (2, 3), padding=(1, 1), activation="relu"),
+                  axon.MaxPool2D(2), axon.Conv2D(2, 3, 1), axon.AvgPool2D(2),
+                  axon.Flatten(), axon.Dense(3, activation="softmax")]
+        a = axon.Sequential(layers)
+        batch = [[[[i+j+k for i in range(8)] for j in range(8)]] for k in range(2)]
+        result = a.predict(batch)
+        self.assertEqual(result, axon.Sequential(layers).predict(batch))
+        self.assertEqual(result[0], a.predict(batch[:1])[0])
+        self.assertEqual(len(result), 2)
+        self.assertAlmostEqual(sum(result[0]), 1)
+        with self.assertRaises(ValueError):
+            a.predict([[[[1.0]]]])
+
+    def test_reference(self):
+        from random import Random
+        from math import sqrt
+        for pool, expected in [(axon.MaxPool2D, 4), (axon.AvgPool2D, 2.5)]:
+            model = axon.Sequential([axon.Conv2D(1,1,1), pool(2),
+                                     axon.Flatten(), axon.Dense(1,1)])
+            weight = Random(42).uniform(-sqrt(3),sqrt(3))
+            dense = axon.Sequential([axon.Dense(1,1)])
+            self.assertAlmostEqual(model.predict([[[[1,2],[3,4]]]])[0],
+                                   dense.predict([[expected*weight]])[0])
+
+    def test_invalid(self):
+        C, F, D = axon.Conv2D, axon.Flatten, axon.Dense
+        for layers in ([C(1,2,1),D(1)], [C(1,2,1),C(1,1,1),F(),D(1)],
+                       [C(1,2,1),F(),F(),D(1)], [D(1)]):
+            with self.assertRaises(ValueError):
+                axon.Sequential(layers)
+        model = axon.Sequential([C(1,1,2), F(), D(1)])
+        for data in ([], [[1]], [[[[1],[2,3]]]], [[[[1]]]], [[[[1,2],[3,float("nan")]]]]):
+            with self.assertRaises(ValueError):
+                model.predict(data)
+        self.assertEqual(len(model.predict([[[[1,2],[3,4]]]])), 1)
+
+    def test_native_lengths(self):
+        from ann import _spatial
+        for weights, bias in [([], [0]), ([1], []), ([1,2], [0])]:
+            with self.assertRaises(ValueError):
+                _spatial([1], (1,1,1,1), (1,1,1,1,1,0,0,0), weights, bias)
+
+
+class CNNTrainingTests(unittest.TestCase):
+    X = [[[[v, v], [v, v]]] for v in (-1., 1., -.5, .5, 1.)]
+    y = [0, 1, 0, 1, 1]
+
+    def make(self, output="softmax"):
+        return axon.Sequential([axon.Conv2D(1, 3, 1), axon.AvgPool2D(2),
+                                axon.Flatten(), axon.Dense(2 if output=="softmax" else 1,
+                                                           activation=output)])
+
+    def test_updates(self):
+        m = self.make()
+        m.predict(self.X)
+        weights = m._ops[0][1].copy()
+        params = m._dense.parameters()
+        loss = m.train(self.X, self.y, epochs=12, batch=2, lr=.1)
+        self.assertNotEqual(weights, m._ops[0][1])
+        self.assertNotEqual(params, m._dense.parameters())
+        self.assertEqual(loss, m.loss_history[-1])
+        self.assertLess(loss, m.loss_history[0])
+        other = self.make()
+        for _ in range(12):
+            other.train(self.X, self.y, batch=2, lr=.1)
+        self.assertEqual(m.predict(self.X), other.predict(self.X))
+
+    def test_partial_batch(self):
+        for output in ("softmax", "sigmoid", "linear"):
+            a, b = self.make(output), self.make(output)
+            loss = a.train(self.X, self.y, batch=4, shuffle=False)
+            first = b.train(self.X[:4], self.y[:4], shuffle=False)
+            last = b.train(self.X[4:], self.y[4:], shuffle=False)
+            self.assertAlmostEqual(loss, (4*first+last)/5)
+            self.assertEqual(a.predict(self.X), b.predict(self.X))
+
+    def test_relu_mask(self):
+        m = axon.Sequential([axon.Conv2D(1,1,1,activation="relu"),
+                             axon.Flatten(), axon.Dense(1)])
+        m._ops[0][1][0] = 1.
+        m.train(self.X[:1], [1.])
+        self.assertEqual(m._ops[0][1:], ([1.], [0.]))
+
+    def test_invalid(self):
+        m = self.make()
+        before = m.predict(self.X)
+        for opts in (dict(lr=float("nan")), dict(lr=0), dict(epochs=0), dict(batch=-1)):
+            with self.assertRaises(ValueError):
+                m.train(self.X,self.y,**opts)
+        with self.assertRaises(ValueError):
+            m.train(self.X, self.y[:-1]+[2], batch=1)
+        self.assertEqual(before, m.predict(self.X))
+        self.assertEqual(m.loss_history, [])
+
+
+class CNNReplayTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        self.client = Mock()
+        self.col = self.client.create_collection.return_value
+        self.image = [[[1., 2.], [3., 4.]]]
+        self.model = axon.Sequential([axon.Conv2D(1,2,1), axon.Flatten(),
+                                      axon.Dense(3,activation="softmax")])
+        self.features = self.model.encode([self.image])
+        self.mem = axon.CNNReplayMemory(self.model, "test", create=True, client=self.client)
+        self.col.insert.return_value = 7
+        self.assertEqual(self.mem.add(self.image,1),7)
+        args, kwargs = self.col.insert.call_args
+        self.assertEqual(args[0], self.features[0])
+        self.record = SimpleNamespace(live=True, vector=args[0], **kwargs)
+        self.col.get.return_value = self.record
+        self.col.search.return_value = [SimpleNamespace(id=7, score=1.)]
+
+    def test_head_only(self):
+        head = self.model._dense
+        before = head.parameters()
+        expected = head.gradients(self.features*2, [2,1])
+        loss, ids = self.mem.train_batch([self.image],[2],lr=.05)
+        self.assertEqual(ids,[7])
+        self.assertGreater(loss,0)
+        # Native multiply-add can round once on ARM64, Python rounds twice.
+        from math import ulp
+        for actual, p, grad in zip(head.parameters(), before, expected, strict=True):
+            self.assertAlmostEqual(actual, p-.05*grad,
+                                   delta=2*ulp(max(abs(p), abs(.05*grad))))
+        self.assertEqual(self.model.encode([self.image]),self.features)
+        self.assertEqual(self.mem.search(self.image)[0].label,1)
+
+    def test_explicit_ids(self):
+        self.assertEqual(self.mem.train_batch([self.image],[2],ids=[7,7])[1],[7,7])
+        self.assertEqual(self.mem.train_batch([self.image],[2],ids=[])[1],[])
+        self.col.search.assert_not_called()
+
+    def test_drift(self):
+        self.model.train([self.image],[0])
+        with self.assertRaisesRegex(ValueError,"encoder changed"):
+            self.mem.search(self.image)
+
+    def test_invalid(self):
+        before = self.model._dense.parameters()
+        for key, value in [("tag","wrong"), ("live",False), ("title","9"),
+                           ("vector",[0.]*8), ("vector",[1.])]:
+            saved = getattr(self.record,key)
+            setattr(self.record,key,value)
+            with self.assertRaises(ValueError):
+                self.mem.train_batch([self.image],[0])
+            setattr(self.record,key,saved)
+        self.assertEqual(before,self.model._dense.parameters())
+
+
+class CNNCheckpointTests(unittest.TestCase):
+    def test_resume(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        X, y = CNNTrainingTests.X, CNNTrainingTests.y
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"model.axon"
+            for pool in (axon.MaxPool2D, axon.AvgPool2D):
+                m = axon.Sequential([axon.Conv2D(1,3,1,activation="relu"),pool(2),
+                                     axon.Flatten(),axon.Dense(4,activation="tanh"),
+                                     axon.Dense(2,activation="softmax")])
+                with self.assertRaises(ValueError):
+                    m.save(path)
+                m.train(X,y,epochs=3,batch=2)
+                m.save(path)
+                other = axon.load(path)
+                self.assertEqual(m.encode(X),other.encode(X))
+                self.assertEqual(m.predict(X),other.predict(X))
+                self.assertEqual(m.train(X,y,batch=2),other.train(X,y,batch=2))
+                self.assertEqual(m.loss_history,other.loss_history)
+                self.assertEqual(m.predict(X),other.predict(X))
+                other.save(path)
+                self.assertEqual(m.predict(X),axon.load(path).predict(X))
+
+    def test_invalid_archive(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import json
+        from zipfile import ZipFile
+        model = CNNTrainingTests().make()
+        model.predict(CNNTrainingTests.X)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"cnn.axon"
+            model.save(path)
+            with ZipFile(path) as z:
+                raw = z.read("cnn.json")
+                native = z.read("network.bin")
+            for key, value in (("version",99),("shape",[1,20,20]),("ops",[]),
+                               ("history",[float("nan")]),("rng",[3,[],None])):
+                with ZipFile(path,"w") as z:
+                    z.writestr("network.bin",native)
+                    z.writestr("cnn.json",json.dumps({**json.loads(raw),key:value}))
+                with self.assertRaises(ValueError):
+                    axon.load(path)

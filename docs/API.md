@@ -288,3 +288,88 @@ Monitoring runs one native epoch per call and early stopping uses a temporary
 checkpoint. It can cost more than the default single training call.
 History and best epoch are reset on refit and excluded from saved archives.
 Fitted and loaded models support `summary()` with task, widths and parameter count.
+
+## CNN inference and training
+
+Build a model with `Sequential` starting with `Conv2D`, followed by convolution
+or pooling layers, one `Flatten()`, and a dense head. See
+[the runnable example](../examples/cnn.py). The weights are randomly initialized.
+Use minibatch SGD to train the whole CNN. For replay, see the frozen encoder API below.
+
+Pass a rectangular batch to `model.predict(images)` in NCHW order
+(batch, channels, height, width). For one grayscale image use `[[image]]`,
+where image is a list of pixel rows. The first successful prediction fixes
+the channel count and spatial dimensions. Batch size may vary.
+
+- `Conv2D(in_channels, out_channels, kernel_size, stride=1, padding=0, activation="linear")`
+  accepts linear or relu activation. Padding adds zeros on both sides of each axis.
+- `MaxPool2D(kernel_size, stride=None)` and `AvgPool2D(kernel_size, stride=None)`
+  default to stride equal to window size and discard incomplete windows.
+- Kernels, strides and padding accept integers or (height, width) pairs.
+- After flattening, `Dense(10, activation="softmax")` infers the input width.
+  Explicit `Dense(inputs, outputs)` is still supported. Width checks occur on
+  first prediction. The maximum flattened width is 100,000.
+
+Spatial kernels run in C17. Packed double buffers carry activations between spatial layers. No NumPy or PyTorch installation is needed.
+
+### CNN training
+
+```python
+loss = model.train(images, labels, epochs=5, batch=32, lr=0.1, verbose=True)
+print(model.loss_history)
+```
+
+Each epoch shuffles using a model-local generator unless `shuffle=False`.
+Each minibatch updates convolution and dense parameters together. The return
+value is the final epoch's sample-weighted mean of pre-update losses.
+History persists across calls. Softmax accepts class indices or probability
+vectors, sigmoid takes binary targets and linear uses mean squared error.
+This implementation supports plain SGD without dropout. Completed batches
+remain applied if a later batch fails. Keep inputs in rectangular NCHW order.
+
+Run `python benchmarks/cnn_mnist.py` after installing the checkout. This
+downloads checksum-verified MNIST files into ~/.cache/axon/mnist and uses
+100 training and 20 held-out test examples per class. This small CPU run
+checks learning behavior. It is not a full-dataset benchmark.
+
+### CNN replay with a frozen encoder
+
+After initial training, install the optional Ket Python client and start a
+local Ket server. Use a new collection name on first creation.
+
+```python
+from axon import CNNReplayMemory
+
+memory = CNNReplayMemory(model, "digits", create=True)
+ids = [memory.add(image, int(label)) for image, label in zip(old_X, old_y)]
+loss, used = memory.train_batch(new_X, new_y, k=1, lr=0.08)
+```
+
+Use a softmax CNN without dropout, CHW images and integer class labels.
+`model.encode(X)` returns the flattened features before the first dense layer.
+Ket stores these vectors and class indices, not raw images. Treat embeddings
+as sensitive data. A zero vector cannot be indexed or used for cosine search.
+
+`memory.train_batch` updates only the dense head. It retrieves k neighbors per
+new image, allows duplicate hits and returns the loss and selected IDs. Pass
+`ids=[...]` for explicit records or `ids=[]` to train without replay. Use
+`memory.search(image, k=2)` to inspect hits. ReplaySample.features contains
+the stored embedding. Reopen with create=False and the same encoder and label
+mapping. Keep the mapping consistent yourself. Calling model.train can change
+the encoder and invalidate the collection. Rebuild memory if that happens.
+Ket persistence does not save the CNN itself.
+
+Run [the two-stage MNIST comparison](cnn_replay.md) to compare strategies.
+
+
+### CNN checkpoints
+
+After the first prediction, encoding or training step, use
+`model.save("digits.axon")` and `restored = axon.load("digits.axon")`.
+The archive contains spatial weights and geometry, the native dense head,
+loss history and shuffle state. Saving replaces the destination atomically.
+Use trusted checkpoints on compatible platforms. Nonzero dropout is
+unsupported. To reproduce the next epoch, pass the same data in the same
+order and reuse the training arguments. The archive excludes training data
+and Ket records. Reopen the existing collection against the restored model
+before further encoder updates.

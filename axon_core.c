@@ -276,6 +276,17 @@ static int validate_batch(const Axon *s, const double *X, const double *y,
 
 int axon_gradients(const Axon *s, const double *X, const double *y,
                    ptrdiff_t rows, double *g) {
+    return axon_gradients_with_input(s, X, y, rows, g, NULL);
+}
+
+int axon_gradients_with_input(const Axon *s, const double *X, const double *y,
+                              ptrdiff_t rows, double *g, double *dx) {
+    return axon_loss_gradients(s,X,y,rows,g,dx,NULL);
+}
+
+int axon_loss_gradients(const Axon *s, const double *X, const double *y,
+                        ptrdiff_t rows, double *g, double *dx, double *loss) {
+    double mean = 0;
     if (!s || !s->p || !X || !y || !g || rows <= 0) return AX_INVALID;
     // Borrow weights read-only. Resolve AUTO and disable dropout on the copy.
     Axon eval = *s;
@@ -295,12 +306,29 @@ int axon_gradients(const Axon *s, const double *X, const double *y,
     double *out = forward(&eval, a, rows, d + end, d + rows * ni);
     if (!out) { status = AX_NUMERIC; goto done; }
     for (ptrdiff_t r = 0; r < rows; ++r) {
-        if (!isfinite(loss_and_delta(&eval, no, out + r*no, y + r*no, d + end + r*no))) {
+        double value = loss_and_delta(&eval, no, out + r*no, y + r*no, d + end + r*no);
+        if (loss) mean += value / rows;
+        if (!isfinite(value) || !isfinite(mean)) {
             status = AX_NUMERIC;
             goto done;
         }
     }
+    if (loss) *loss = mean;
     status = backward(&eval, a, d, g, end, rows);
+    if (status == AX_OK && dx) {
+        /* Backward leaves the first dense layer's deltas in d after the
+           input block. Propagate through its weights before freeing d. */
+        int width = s->size[1];
+        if (ax_matmul(ax_view(dx, rows, ni), ax_view(d + rows*ni, rows, width),
+                      ax_view(s->p + s->off[1], width, ni))) {
+            status = AX_INVALID;
+            goto done;
+        }
+        for (ptrdiff_t i = 0; i < rows*ni; ++i) {
+            dx[i] /= rows;
+            if (!isfinite(dx[i])) { status = AX_NUMERIC; goto done; }
+        }
+    }
     if (status == AX_OK) {
         for (ptrdiff_t j = 0; j < s->np; ++j) {
             g[j] /= rows;

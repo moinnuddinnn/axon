@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 (2027-01-02)
+
+- Added native Conv2D, max and average pooling, NCHW tensors and dense input gradients.
+- Added Python CNN inference, minibatch SGD, loss history and resumable checkpoints.
+- Added optional Ket feature replay, MNIST subset experiments and PyTorch gradient and update checks.
+- Replaced intermediate spatial activation lists with packed doubles.
+
 ## 1.1.0 (2027-01-01)
 
 - Added paired replay-ratio and memory-capacity sweeps with reference validation.

@@ -1,5 +1,8 @@
 include axon_core.h
 include matrix.h
+include tensor.h
+include conv2d.h
+include pool2d.h tensor_internal.h
 include test*.py test*.c benchmark.c
 recursive-include examples *.csv *.py
 recursive-include docs *.md *.svg
@@ -7,3 +10,4 @@ recursive-include benchmarks *.py
 include LICENSE CHANGELOG.md SECURITY.md CONTRIBUTING.md
 recursive-include verification *.c *.py *.md *.csv *.png
 recursive-include notebooks *.ipynb
+include dense_bridge.h

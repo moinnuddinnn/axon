@@ -1,0 +1,32 @@
+name: CNN parity
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'verification/cnn_probe.c'
+      - 'verification/cnn_parity.py'
+      - 'verification/cnn_step.py'
+      - '_axon_cnn.py'
+      - 'ann.c'
+      - 'axon_core.*'
+      - '.github/workflows/cnn-parity.yml'
+      - 'conv2d.*'
+      - 'pool2d.*'
+      - 'tensor*'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python verification/cnn_parity.py
+      - run: python -m pip install .
+      - run: python verification/cnn_step.py

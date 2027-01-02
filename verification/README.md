@@ -1,5 +1,7 @@
 # AXON verification report
 
+[Native CNN parity with PyTorch](cnn_parity.md) · [Run the comparison](cnn_parity.py)
+
 [Run in Colab](https://colab.research.google.com/github/moinnuddinnn/axon/blob/main/notebooks/verification.ipynb) · [Iris measurements](results/iris.csv) · [Digits measurements](results/digits.csv)
 
 ![Measurements from the CPU run](results/overview.png)
