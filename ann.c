@@ -611,7 +611,56 @@ static PyObject *cnn_sgd(ANN *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* Stage one contiguous parameter block with the native adaptive optimizer.
+   None selects the dense head, committed last after all spatial blocks. */
+static PyObject *cnn_adam(ANN *self, PyObject *args) {
+    PyObject *params, *grad, *state, *result = NULL;
+    long long step;
+    double lr, decay;
+    if (!PyArg_ParseTuple(args,"OOOLdd",&params,&grad,&state,&step,&lr,&decay))
+        return NULL;
+    Axon *head = &self->core;
+    Py_ssize_t n = params == Py_None ? head->np : PySequence_Size(params);
+    if (n < 0) return NULL;
+    if (!n || n > MAXP || step < 0 || !isfinite(lr) || lr <= 0 ||
+        !isfinite(decay) || decay < 0 || head->work.busy || head->frozen || head->step ||
+        (step == 0 ? state != Py_None :
+         (!PyBytes_Check(state) || PyBytes_GET_SIZE(state) != (Py_ssize_t)(2*n*sizeof(double))))) {
+        failed(AX_INVALID);
+        return NULL;
+    }
+    Axon block = {0};
+    block.n = 2;
+    block.np = n;
+    block.step = (uint64_t)step;
+    block.options = (AxOptions){decay ? AX_ADAMW : AX_ADAM, 1, lr, 0, 0, decay};
+    block.p = PyMem_Calloc(n,sizeof(double));
+    block.moments = PyMem_Calloc(2*n,sizeof(double));
+    double *g = PyMem_Calloc(n,sizeof(double));
+    if (!block.p || !block.moments || !g) { PyErr_NoMemory(); goto done; }
+    if (step) memcpy(block.moments,PyBytes_AS_STRING(state),2*n*sizeof(double));
+    if (params == Py_None) memcpy(block.p,head->p,n*sizeof(double));
+    else if (read_row(params,block.p,(int)n)) goto done;
+    if (read_row(grad,g,(int)n) || failed(axon_update(&block,g,1))) goto done;
+    PyObject *next = PyBytes_FromStringAndSize((char *)block.moments,2*n*sizeof(double));
+    if (!next) goto done;
+    if (params == Py_None) {
+        memcpy(head->p,block.p,n*sizeof(double));
+        result = next;
+    } else {
+        PyObject *values = copy_vector(block.p,n);
+        if (values) result = Py_BuildValue("NN",values,next);
+        else Py_DECREF(next);
+    }
+done:
+    PyMem_Free(block.p);
+    PyMem_Free(block.moments);
+    PyMem_Free(g);
+    return result;
+}
+
 static PyMethodDef methods[] = {
+    {"_cnn_adam", (PyCFunction)cnn_adam, METH_VARARGS, NULL},
     {"_cnn_grad", (PyCFunction)cnn_grad, METH_VARARGS, NULL},
     {"_cnn_sgd", (PyCFunction)cnn_sgd, METH_VARARGS, NULL},
     {"freeze", (PyCFunction)ann_freeze, METH_O, "Freeze a dense layer by index, including biases."},

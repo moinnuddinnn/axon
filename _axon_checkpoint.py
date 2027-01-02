@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_STORED
@@ -24,6 +25,13 @@ def save_cnn(model, path):
         archive = Path(folder)/"checkpoint"
         model._dense.save(native)
         with ZipFile(archive, "w") as z:
+            if model._adaptive is not None:
+                kind, step, blocks = model._adaptive
+                meta.update(version=2, optimizer=kind, step=step, byteorder=sys.byteorder)
+                with z.open("moments.bin", "w") as stream:
+                    for block in blocks:
+                        if block is not None:
+                            stream.write(block)
             z.writestr("cnn.json", json.dumps(meta, allow_nan=False, separators=(",", ":")))
             z.write(native, "network.bin")
         os.replace(archive, path)
@@ -41,7 +49,7 @@ def load_cnn(z):
         raise ValueError("expected uncompressed CNN archive")
     meta = json.loads(z.read("cnn.json"))
     shape = tuple(meta["shape"])
-    if meta["version"] != 1 or len(shape) != 3 or any(
+    if meta["version"] != (2 if "moments.bin" in z.namelist() else 1) or len(shape) != 3 or any(
             type(v) is not int or v < 1 for v in shape):
         raise ValueError("invalid CNN version or shape")
     channels, h, w = shape
@@ -84,4 +92,26 @@ def load_cnn(z):
     if version != 3 or gaussian is not None:
         raise ValueError("invalid shuffle state")
     model._rng.setstate((version, tuple(state), None))
+    if meta["version"] == 2:
+        kind, step = meta["optimizer"], meta["step"]
+        if (kind not in ("adam", "adamw") or type(step) is not int or
+                not 0 < step < 2**63-1 or meta["byteorder"] != sys.byteorder):
+            raise ValueError("invalid CNN optimizer state")
+        counts = [len(w)+len(b) if w is not None else 0 for _, w, b in ops]
+        counts.append(head.parameter_count())
+        if z.getinfo("moments.bin").file_size != 16*sum(counts):
+            raise ValueError("invalid CNN optimizer size")
+        blocks = []
+        with z.open("moments.bin") as stream:
+            for count in counts:
+                if not count:
+                    blocks.append(None)
+                    continue
+                raw = stream.read(16*count)
+                values = memoryview(raw).cast("d")
+                if (len(values) != 2*count or not all(map(math.isfinite, values))
+                        or min(values[count:]) < 0):
+                    raise ValueError("invalid CNN moments")
+                blocks.append(raw)
+        model._adaptive = kind, step, blocks
     return model

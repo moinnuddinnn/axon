@@ -91,6 +91,7 @@ class CNN:
             raise ValueError("Flatten must be followed by a dense head")
         self._ops = []
         self.loss_history = []
+        self._adaptive = None
         self._rng = Random(seed)
         self._channels = channels = layers[0].in_channels
         self._seed, self._loss = seed, loss
@@ -132,7 +133,8 @@ class CNN:
         """Return flattened spatial features before the first dense layer."""
         return self._forward(*_batch(images), encode=True)
 
-    def _forward(self, shape, values, labels=None, lr=None, encode=False):
+    def _forward(self, shape, values, labels=None, lr=None, encode=False,
+                 optimizer="sgd", weight_decay=0., reset=False):
         from axon import Dense, Sequential
         tape = []
         chw = shape[1:]
@@ -169,17 +171,35 @@ class CNN:
             # Compute all gradients using pre-update weights. Only commit
             # after every candidate parameter has passed finite checks.
             proposed = self._ops.copy()
+            previous = self._adaptive
+            if reset or previous is None or previous[0] != optimizer:
+                step, states = 0, [None] * (len(tape)+1)
+            else:
+                _, step, states = previous
+            updated = [None] * len(states)
             for i in reversed(range(len(tape))):
                 inputs, dims, config, weights, bias = tape[i]
                 signal, dw, db = _spatial(inputs, dims, config, weights, bias, signal)
-                if weights is not None:
+                if weights is None:
+                    continue
+                if optimizer == "sgd":
                     proposed[i] = (config, _step(weights, dw, lr), _step(bias, db, lr))
-            head._cnn_sgd(dense_grad, lr)
+                else:
+                    params, updated[i] = head._cnn_adam(
+                        weights+bias, dw+db, states[i], step, lr, weight_decay)
+                    proposed[i] = config, params[:len(weights)], params[len(weights):]
+            if optimizer == "sgd":
+                head._cnn_sgd(dense_grad, lr)
+                self._adaptive = None
+            else:
+                updated[-1] = head._cnn_adam(None, dense_grad, states[-1], step, lr, weight_decay)
+                self._adaptive = optimizer, step+1, updated
             self._ops = proposed
         self._shape, self._dense = chw, head
         return result
 
-    def train(self, X, y, *, epochs=1, lr=0.01, batch=32, shuffle=True, verbose=False):
+    def train(self, X, y, *, epochs=1, lr=0.01, batch=32, shuffle=True, verbose=False,
+              optimizer="sgd", weight_decay=0., reset=False):
         """Return the final epoch's sample-weighted mean pre-update loss."""
         from axon import Dropout
         if any(isinstance(layer, Dropout) and layer.rate for layer in self._head):
@@ -188,6 +208,11 @@ class CNN:
             raise ValueError("epochs and batch must be positive integers")
         if type(lr) not in (int, float) or not isfinite(lr) or lr <= 0:
             raise ValueError("lr must be positive and finite")
+        if optimizer not in ("sgd", "adam", "adamw") or type(reset) is not bool:
+            raise ValueError("expected sgd, adam or adamw and a boolean reset")
+        if (type(weight_decay) not in (int, float) or not isfinite(weight_decay)
+                or weight_decay < 0 or (weight_decay and optimizer != "adamw")):
+            raise ValueError("nonnegative weight decay requires adamw")
         n = len(X)
         if not n or len(y) != n:
             raise ValueError("expected equally sized nonempty inputs and labels")
@@ -200,7 +225,9 @@ class CNN:
             for start in range(0, n, batch):
                 ids = order[start:start+batch]
                 shape, values = _batch([X[i] for i in ids])
-                loss = self._forward(shape, values, [labels[i] for i in ids], lr)
+                loss = self._forward(shape, values, [labels[i] for i in ids], lr,
+                                     optimizer=optimizer, weight_decay=weight_decay, reset=reset)
+                reset = False
                 mean += loss * (len(ids) / n)
             self.loss_history.append(mean)
             if verbose:

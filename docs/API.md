@@ -294,7 +294,7 @@ Fitted and loaded models support `summary()` with task, widths and parameter cou
 Build a model with `Sequential` starting with `Conv2D`, followed by convolution
 or pooling layers, one `Flatten()`, and a dense head. See
 [the runnable example](../examples/cnn.py). The weights are randomly initialized.
-Use minibatch SGD to train the whole CNN. For replay, see the frozen encoder API below.
+Use minibatch training to update the whole CNN. For replay, see the frozen encoder API below.
 
 Pass a rectangular batch to `model.predict(images)` in NCHW order
 (batch, channels, height, width). For one grayscale image use `[[image]]`,
@@ -324,7 +324,7 @@ Each minibatch updates convolution and dense parameters together. The return
 value is the final epoch's sample-weighted mean of pre-update losses.
 History persists across calls. Softmax accepts class indices or probability
 vectors, sigmoid takes binary targets and linear uses mean squared error.
-This implementation supports plain SGD without dropout. Completed batches
+CNN training does not support dropout. Completed batches
 remain applied if a later batch fails. Keep inputs in rectangular NCHW order.
 
 Run `python benchmarks/cnn_mnist.py` after installing the checkout. This
@@ -373,3 +373,24 @@ unsupported. To reproduce the next epoch, pass the same data in the same
 order and reuse the training arguments. The archive excludes training data
 and Ket records. Reopen the existing collection against the restored model
 before further encoder updates.
+
+### CNN optimizers (1.3 development branch)
+
+```python
+model.train(images, labels, optimizer="adamw", weight_decay=0.01,
+            lr=0.001, batch=32, epochs=5)
+model.save("trained.axon")
+model = axon.load("trained.axon")
+model.train(images, labels, optimizer="adamw", weight_decay=0.01, lr=0.001)
+```
+
+Pass the same optimizer on each call. The default remains `"sgd"`.
+Both `"adam"` and `"adamw"` use betas (0.9, 0.999) and epsilon 1e-8.
+Only AdamW accepts nonzero decoupled weight decay (default zero), applied
+to kernels, dense weights and biases. The step counter advances once per
+batch. Changing optimizer, passing `reset=True`, or making an SGD replay
+update clears previous adaptive state. Changing the learning rate keeps it.
+
+Adaptive checkpoints store first and second moments and step count in a
+version 2 archive. Use a compatible 1.3 build to load them. Existing version
+1 CNN archives remain readable. Training arguments are supplied on each call.

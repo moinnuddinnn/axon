@@ -39,7 +39,7 @@ model = axon.Sequential([
 ```
 
 Run `python examples/cnn.py` for inference or `python benchmarks/cnn_mnist.py`
-to train on a balanced MNIST subset. CNN training currently uses plain SGD
+to train on a balanced MNIST subset. CNN training on this development branch supports SGD, Adam and AdamW
 without dropout. Ket is optional for replay.
 
 [CNN API](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/API.md#cnn-inference-and-training) · [PyTorch checks](https://github.com/moinnuddinnn/axon/blob/v1.2.0/verification/cnn_parity.md) · [Replay experiment](https://github.com/moinnuddinnn/axon/blob/v1.2.0/docs/cnn_replay.md)

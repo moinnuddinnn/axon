@@ -276,4 +276,5 @@ class CNNReplayMemory:
         head = self.model._dense
         loss, g, _ = head._cnn_grad(rows, targets)
         head._cnn_sgd(g, lr)
+        self.model._adaptive = None
         return loss, [s.id for s in samples]

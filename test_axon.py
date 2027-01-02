@@ -872,3 +872,60 @@ class CNNCheckpointTests(unittest.TestCase):
                     z.writestr("cnn.json",json.dumps({**json.loads(raw),key:value}))
                 with self.assertRaises(ValueError):
                     axon.load(path)
+
+
+class CNNAdaptiveTests(unittest.TestCase):
+    def test_resume_and_switch(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        X, y = CNNTrainingTests.X, CNNTrainingTests.y
+        for kind in ("adam", "adamw"):
+            model = CNNTrainingTests().make()
+            opts = dict(optimizer=kind, weight_decay=.01 if kind=="adamw" else 0, batch=2)
+            model.train(X,y,epochs=2,**opts)
+            self.assertEqual(model._adaptive[:2], (kind,6))
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"cnn"
+                model.save(path)
+                other = axon.load(path)
+            self.assertEqual(model._adaptive,other._adaptive)
+            self.assertEqual(model.train(X,y,**opts),other.train(X,y,**opts))
+            self.assertEqual(model.predict(X),other.predict(X))
+            model.train(X,y,reset=True,**opts)
+            self.assertEqual(model._adaptive[1],3)
+            model.train(X,y,optimizer="adamw" if kind=="adam" else "adam")
+            self.assertEqual(model._adaptive[1],1)
+            model.train(X,y)
+            self.assertIsNone(model._adaptive)
+
+    def test_validation(self):
+        X,y = CNNTrainingTests.X, CNNTrainingTests.y
+        model = CNNTrainingTests().make()
+        model.train(X,y,optimizer="adam")
+        state = model._adaptive
+        before = model.predict(X)
+        for opts in (dict(optimizer="unknown"), dict(optimizer="adam", weight_decay=.1),
+                     dict(optimizer="adamw", weight_decay=-.1), dict(reset=1),
+                     dict(optimizer="adamw",weight_decay=float("nan"))):
+            with self.assertRaises(ValueError):
+                model.train(X,y,**opts)
+        self.assertEqual(before,model.predict(X))
+        self.assertIs(state,model._adaptive)
+
+    def test_invalid_moments(self):
+        from zipfile import ZipFile
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        m = CNNTrainingTests().make()
+        m.train(CNNTrainingTests.X,CNNTrainingTests.y,optimizer="adam")
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"cnn"
+            m.save(path)
+            with ZipFile(path) as z:
+                entries = {name:z.read(name) for name in z.namelist()}
+            for data in (b"", b"\xff"*len(entries["moments.bin"])):
+                with ZipFile(path,"w") as z:
+                    for name, raw in entries.items():
+                        z.writestr(name,data if name=="moments.bin" else raw)
+                with self.assertRaises(ValueError):
+                    axon.load(path)
