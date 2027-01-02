@@ -37,3 +37,22 @@ at once for horizontal strides one and two. Remaining columns, unsupported
 CPUs and AXON_SCALAR builds use the scalar path. Backpropagation is unchanged.
 A zero SIMD count means the timing compares two scalar paths. These measurements
 exclude Python overhead and do not estimate training speed.
+
+## CPU threads for forward convolution
+
+Linux and macOS extension builds support opt-in POSIX threads. For example,
+run `AXON_NUM_THREADS=4 python benchmarks/cnn_mnist.py`. Set the variable
+before starting Python. The default is one thread. Values outside 1–32 or
+non-decimal values select one thread. Other platforms retain serial execution.
+Standalone C builds can enable this with `-DAXON_PTHREADS -pthread`.
+
+The limit includes the caller. Each participant needs at least one output
+plane and 1,048,576 nominal multiply-adds on average. Workers are created per
+call. If a launch fails the caller computes the remaining planes. Backward
+convolution stays serial. When running multiple processes, start with one
+thread each to avoid oversubscription.
+
+On Linux or macOS run `python benchmarks/conv_threads.py` to compare limits
+1, 2 and 4 on a 5×8×31×33 input and 13 filters of size 3×3. The benchmark
+reports median wall time per call across seven groups of ten after warmup,
+including worker creation and joining. Small workloads may stay serial.
