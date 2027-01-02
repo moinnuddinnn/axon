@@ -6,6 +6,8 @@
 #include <limits.h>
 
 #include "axon_core.h"
+#include "conv2d.h"
+#include "pool2d.h"
 typedef struct {
     PyObject_HEAD
     Axon core;
@@ -579,7 +581,70 @@ static PyTypeObject ANNType = {
     .tp_methods = methods,
 };
 
+static int spatial_size_ok(const size_t shape[4]) {
+    size_t count = 1;
+    for (int i=0; i<4; ++i) {
+        if (!shape[i] || shape[i] > MAXP/count) return 0;
+        count *= shape[i];
+    }
+    return 1;
+}
+
+/* Private NCHW inference adapter. Shapes and flat lengths are checked here
+   even when called independently of the Python model builder. */
+static PyObject *spatial(PyObject *module, PyObject *args) {
+    (void)module;
+    PyObject *values, *weights, *bias, *result = NULL;
+    int n,c,h,width,o,kh,kw,sh,sw,ph,pw,mode;
+    if (!PyArg_ParseTuple(args, "O(iiii)(iiiiiiii)OO", &values,&n,&c,&h,&width,
+                          &o,&kh,&kw,&sh,&sw,&ph,&pw,&mode,&weights,&bias))
+        return NULL;
+    /* Modes: linear convolution, ReLU convolution, max pool, mean pool. */
+    if (n<=0 || c<=0 || h<=0 || width<=0 || o<=0 || kh<=0 || kw<=0 ||
+        sh<=0 || sw<=0 || ph<0 || pw<0 || mode<0 || mode>3 ||
+        (mode>=2 && (o!=c || ph || pw))) {
+        PyErr_SetString(PyExc_ValueError, "invalid spatial configuration");
+        return NULL;
+    }
+    size_t xs[] = {n,c,h,width}, ws[] = {o,c,kh,kw}, ys[4];
+    AxConv2D conv = {sh,sw,ph,pw};
+    AxPool2D pool = {kh,kw,sh,sw, mode==2 ? AX_POOL_MAX : AX_POOL_AVG};
+    AxTensor x = {0}, w = {0}, b = {0}, y = {0};
+    if (!spatial_size_ok(xs)) goto invalid;
+    x = ax_tensor_alloc(4,xs);
+    if (!x.data) goto memory;
+    if (read_row(values,x.data,(int)x.count)) goto done;
+    if (mode < 2) {
+        if (!spatial_size_ok(ws)) goto invalid;
+        w = ax_tensor_alloc(4,ws);
+        b = ax_tensor_alloc(1,ws);
+        if (!w.data || !b.data) goto memory;
+        if (read_row(weights,w.data,(int)w.count) || read_row(bias,b.data,o)) goto done;
+        if (ax_conv2d_shape(x,w,conv,ys)) goto invalid;
+    } else if (ax_pool2d_shape(x,pool,ys)) goto invalid;
+    if (!spatial_size_ok(ys)) goto invalid;
+    y = ax_tensor_alloc(4,ys);
+    if (!y.data) goto memory;
+    if (mode<2 ? ax_conv2d_forward(y,x,w,&b,conv) : ax_pool2d_forward(y,x,pool))
+        goto invalid;
+    for (size_t i=0; i<y.count; ++i) {
+        if (!isfinite(y.data[i])) { failed(AX_NUMERIC); goto done; }
+        if (mode==1 && y.data[i]<0) y.data[i]=0;
+    }
+    result = copy_vector(y.data,(Py_ssize_t)y.count);
+    goto done;
+invalid:
+    PyErr_SetString(PyExc_ValueError,"invalid or oversized spatial tensor");
+    goto done;
+memory:
+    PyErr_NoMemory();
+done:
+    free(x.data); free(w.data); free(b.data); free(y.data);
+    return result;
+}
+
 static PyMethodDef funcs[] = {
+    {"_spatial", spatial, METH_VARARGS, NULL},
     {"load", ann_load, METH_VARARGS, "load(path) -> ANN"},
     {NULL, NULL, 0, NULL}
 };

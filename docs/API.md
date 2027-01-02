@@ -288,3 +288,28 @@ Monitoring runs one native epoch per call and early stopping uses a temporary
 checkpoint. It can cost more than the default single training call.
 History and best epoch are reset on refit and excluded from saved archives.
 Fitted and loaded models support `summary()` with task, widths and parameter count.
+
+## CNN inference preview
+
+Build a model with `Sequential` starting with `Conv2D`, followed by convolution
+or pooling layers, one `Flatten()`, and a dense head. See
+[the runnable example](../examples/cnn.py). The weights are randomly initialized.
+This preview supports prediction only. Training, checkpointing and replay
+remain available through the existing dense API only.
+
+Pass a rectangular batch to `model.predict(images)` in NCHW order
+(batch, channels, height, width). For one grayscale image use `[[image]]`,
+where image is a list of pixel rows. The first successful prediction fixes
+the channel count and spatial dimensions. Batch size may vary.
+
+- `Conv2D(in_channels, out_channels, kernel_size, stride=1, padding=0, activation="linear")`
+  accepts linear or relu activation. Padding adds zeros on both sides of each axis.
+- `MaxPool2D(kernel_size, stride=None)` and `AvgPool2D(kernel_size, stride=None)`
+  default to stride equal to window size and discard incomplete windows.
+- Kernels, strides and padding accept integers or (height, width) pairs.
+- After flattening, `Dense(10, activation="softmax")` infers the input width.
+  Explicit `Dense(inputs, outputs)` is still supported. Width checks occur on
+  first prediction. The maximum flattened width is 100,000.
+
+Spatial kernels run in C17. Python currently copies intermediate lists between
+layers. No NumPy or PyTorch installation is needed.

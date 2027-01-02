@@ -23,6 +23,7 @@ jobs:
       - run: gcc -std=c17 -O3 -DAXON_SCALAR matrix.c test_matrix.c -o /tmp/scalar && /tmp/scalar
       - run: python -m pip install .
       - run: python -m unittest -v test_axon
+      - run: python examples/cnn.py
       - name: Enable vectorized ablation parity checks
         if: matrix.python == '3.12'
         run: python -m pip install numpy

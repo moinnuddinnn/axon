@@ -1,19 +1,22 @@
-"""Python declarations for AXON's native dense networks."""
+"""Python declarations for AXON's native networks."""
 from dataclasses import dataclass
 from ann import ANN
+from _axon_cnn import Conv2D, MaxPool2D, AvgPool2D, Flatten, CNN
 
-__all__ = ["ANN", "load", "Sequential", "Dense", "Dropout"]
+__all__ = ["ANN", "load", "Sequential", "Dense", "Dropout",
+           "Conv2D", "MaxPool2D", "AvgPool2D", "Flatten", "CNN"]
 
 
 @dataclass(frozen=True)
 class Dense:
     inputs: int
-    outputs: int
+    outputs: int | None = None
     activation: str = "linear"
     init: str = "auto"
 
     def __post_init__(self):
-        if any(type(n) is not int or n <= 0 for n in (self.inputs, self.outputs)):
+        widths = (self.inputs,) if self.outputs is None else (self.inputs, self.outputs)
+        if any(type(n) is not int or n <= 0 for n in widths):
             raise ValueError("widths must be positive integers")
         if self.init not in ("auto", "he_uniform", "xavier_uniform"):
             raise ValueError("unknown initializer")
@@ -29,7 +32,7 @@ class Dropout:
 
 
 def Sequential(layers, *, seed=42, loss=None):
-    """Compile dense and dropout declarations into a native ANN."""
+    """Build a dense ANN or an NCHW convolutional inference model."""
     layers = tuple(layers)
     if not layers or not isinstance(layers[-1], Dense):
         raise ValueError("end the network with a Dense layer")
@@ -42,6 +45,8 @@ def Sequential(layers, *, seed=42, loss=None):
     task, expected = heads[head]
     if loss is not None and loss != expected:
         raise ValueError(f"{head} requires {expected}")
+    if isinstance(layers[0], Conv2D):
+        return CNN(layers, seed, loss)
     widths, config = [], []
     for i, layer in enumerate(layers):
         if isinstance(layer, Dropout):
@@ -52,6 +57,8 @@ def Sequential(layers, *, seed=42, loss=None):
             continue
         if not isinstance(layer, Dense):
             raise TypeError("expected Dense or Dropout")
+        if layer.outputs is None:
+            raise ValueError("one-width Dense requires a CNN head")
         if not widths:
             widths.append(layer.inputs)
         if widths[-1] != layer.inputs:

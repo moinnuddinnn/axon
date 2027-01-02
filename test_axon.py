@@ -673,3 +673,48 @@ class MemoryTests(unittest.TestCase):
             ranked = self.memory.select([1, 0], 1, k=4, strategy="interference")
             self.assertEqual([s.id for s in ranked], [2, 1, 3])
             self.assertIsNone(ranked[-1].gradient_cosine)
+
+
+class CNNTests(unittest.TestCase):
+    def test_batch(self):
+        layers = [axon.Conv2D(1, 2, (2, 3), padding=(1, 1), activation="relu"),
+                  axon.MaxPool2D(2), axon.Conv2D(2, 3, 1), axon.AvgPool2D(2),
+                  axon.Flatten(), axon.Dense(3, activation="softmax")]
+        a = axon.Sequential(layers)
+        batch = [[[[i+j+k for i in range(8)] for j in range(8)]] for k in range(2)]
+        result = a.predict(batch)
+        self.assertEqual(result, axon.Sequential(layers).predict(batch))
+        self.assertEqual(result[0], a.predict(batch[:1])[0])
+        self.assertEqual(len(result), 2)
+        self.assertAlmostEqual(sum(result[0]), 1)
+        with self.assertRaises(ValueError):
+            a.predict([[[[1.0]]]])
+
+    def test_reference(self):
+        from random import Random
+        from math import sqrt
+        for pool, expected in [(axon.MaxPool2D, 4), (axon.AvgPool2D, 2.5)]:
+            model = axon.Sequential([axon.Conv2D(1,1,1), pool(2),
+                                     axon.Flatten(), axon.Dense(1,1)])
+            weight = Random(42).uniform(-sqrt(3),sqrt(3))
+            dense = axon.Sequential([axon.Dense(1,1)])
+            self.assertAlmostEqual(model.predict([[[[1,2],[3,4]]]])[0],
+                                   dense.predict([[expected*weight]])[0])
+
+    def test_invalid(self):
+        C, F, D = axon.Conv2D, axon.Flatten, axon.Dense
+        for layers in ([C(1,2,1),D(1)], [C(1,2,1),C(1,1,1),F(),D(1)],
+                       [C(1,2,1),F(),F(),D(1)], [D(1)]):
+            with self.assertRaises(ValueError):
+                axon.Sequential(layers)
+        model = axon.Sequential([C(1,1,2), F(), D(1)])
+        for data in ([], [[1]], [[[[1],[2,3]]]], [[[[1]]]], [[[[1,2],[3,float("nan")]]]]):
+            with self.assertRaises(ValueError):
+                model.predict(data)
+        self.assertEqual(len(model.predict([[[[1,2],[3,4]]]])), 1)
+
+    def test_native_lengths(self):
+        from ann import _spatial
+        for weights, bias in [([], [0]), ([1], []), ([1,2], [0])]:
+            with self.assertRaises(ValueError):
+                _spatial([1], (1,1,1,1), (1,1,1,1,1,0,0,0), weights, bias)
