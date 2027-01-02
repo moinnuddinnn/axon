@@ -798,7 +798,11 @@ class CNNReplayTests(unittest.TestCase):
         loss, ids = self.mem.train_batch([self.image],[2],lr=.05)
         self.assertEqual(ids,[7])
         self.assertGreater(loss,0)
-        self.assertEqual(head.parameters(),[p-.05*g for p,g in zip(before,expected)])
+        # Native multiply-add can round once on ARM64, Python rounds twice.
+        from math import ulp
+        for actual, p, grad in zip(head.parameters(), before, expected, strict=True):
+            self.assertAlmostEqual(actual, p-.05*grad,
+                                   delta=2*ulp(max(abs(p), abs(.05*grad))))
         self.assertEqual(self.model.encode([self.image]),self.features)
         self.assertEqual(self.mem.search(self.image)[0].label,1)
 
